@@ -1,7 +1,7 @@
 """`tealeaf steer-agent`: runs on the llama.cpp machine and does what control vectors need locally.
 
 llama.cpp builds a control vector with `llama-cvector-generator` (it reads the model's GGUF) and applies it only at
-llama-server startup (`--control-vector-scaled FILE SCALE`). So this agent owns a second llama-server and restarts
+llama-server startup (`--control-vector-scaled FILE SCALE`, or `FILE:SCALE` in newer builds). So this agent owns a second llama-server and restarts
 it for each steering strength, and builds vectors from prompt pairs sent by `tealeaf steer`.
 
 Everything needs the token. The agent only runs the two llama.cpp binaries, only loads GGUF files from its models
@@ -64,6 +64,9 @@ class Agent:
             missing = [f for f in flags if f not in text]
             if missing:
                 raise AgentFailure(f"{binary} lacks {', '.join(missing)}; is this llama.cpp build too old?")
+            if binary == self.server_bin:
+                # Newer builds take one FNAME:SCALE argument; older ones take FNAME and SCALE separately.
+                self.cv_joined = "FNAME:SCALE" in text
         self.models_dir = Path(models_dir).expanduser().resolve()
         if not self.models_dir.is_dir():
             raise AgentFailure(f"models folder not found: {self.models_dir}")
@@ -127,7 +130,10 @@ class Agent:
             vp = self.vector_path(mp, vector)
             if not vp.is_file():
                 raise AgentFailure(f"no vector '{vector}' for {mp.name}; build it first")
-            cmd += ["--control-vector-scaled", str(vp), str(float(scale))]
+            if self.cv_joined:
+                cmd += ["--control-vector-scaled", f"{vp}:{float(scale)}"]
+            else:
+                cmd += ["--control-vector-scaled", str(vp), str(float(scale))]
             if layers:
                 cmd += ["--control-vector-layer-range", str(int(layers[0])), str(int(layers[1]))]
         self.stop()

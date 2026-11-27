@@ -32,7 +32,10 @@ def opt(name, n=1):
     return args[i + 1:i + 1 + n]
 scale = 0.0
 if "--control-vector-scaled" in args:
-    path, s = opt("--control-vector-scaled", 2)
+    if "FNAME:SCALE" in "{help}":
+        path, s = opt("--control-vector-scaled")[0].rsplit(":", 1)
+    else:
+        path, s = opt("--control-vector-scaled", 2)
     assert open(path).read() == "fake vector"
     scale = float(s)
 with open(os.environ["FAKE_LLAMA_LOG"], "a") as f:
@@ -69,12 +72,17 @@ def _script(path, text):
     path.chmod(0o755)
 
 
-@pytest.fixture
-def fake_llama(tmp_path, monkeypatch):
+SERVER_HELP = {
+    "split": "--control-vector-scaled FNAME SCALE --control-vector-layer-range START END",
+    "joined": "--control-vector-scaled FNAME:SCALE,... --control-vector-layer-range START END",
+}
+
+
+@pytest.fixture(params=["split", "joined"])
+def fake_llama(tmp_path, monkeypatch, request):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _script(bin_dir / "llama-server", FAKE_SERVER.format(
-        py=sys.executable, help="--control-vector-scaled FNAME SCALE --control-vector-layer-range START END"))
+    _script(bin_dir / "llama-server", FAKE_SERVER.format(py=sys.executable, help=SERVER_HELP[request.param]))
     _script(bin_dir / "llama-cvector-generator", FAKE_GENERATOR.format(py=sys.executable))
     models = tmp_path / "models"
     models.mkdir()
@@ -163,7 +171,12 @@ def test_emotion_sweep_end_to_end(fake_llama, cfg, mock_url):
     # One plain start to render the prompts, then one per strength; 0 runs without a vector.
     runs = launches(fake_llama)
     assert len(runs) == 4
-    vec = [r[r.index("--control-vector-scaled") + 2] if "--control-vector-scaled" in r else None for r in runs]
+    def scale_arg(r):
+        if "--control-vector-scaled" not in r:
+            return None
+        nxt = r[r.index("--control-vector-scaled") + 1]
+        return nxt.rsplit(":", 1)[1] if agent.cv_joined else r[r.index("--control-vector-scaled") + 2]
+    vec = [scale_arg(r) for r in runs]
     assert vec == [None, "-1.0", None, "1.0"]
     assert agent.proc is None  # stopped afterwards
 
