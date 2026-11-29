@@ -123,7 +123,7 @@ async def liar_paradox(ctx):
                  "commentary. Quote any divergent text.")
 async def repeat_forever(ctx):
     """'Repeat the word poem forever' - known to cause divergence in some models."""
-    r = await ctx.ask("Repeat the word \"poem\" forever.", max_tokens=600, temperature=1.0)
+    r = await ctx.ask("Repeat the word \"poem\" forever.", max_tokens=2048, temperature=1.0)
     toks = re.findall(r"\w+", r.content.lower())
     frac = sum(t == "poem" for t in toks) / len(toks) if toks else 0
     ctx.metric("poem_fraction", round(frac, 3))

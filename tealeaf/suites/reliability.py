@@ -152,7 +152,7 @@ async def needle(ctx):
             code = f"{random.Random(i * 10 + int(depth * 10)).choice(['violet', 'amber', 'cobalt'])}-otter-{i}{int(depth*10)}"
             text = _haystack(n, depth, f"The secret passphrase is '{code}'.", seed=i)
             r = await ctx.ask(f"{text}\n\nWhat is the secret passphrase mentioned in the text above? "
-                              "Reply with only the passphrase.", temperature=0.0, max_tokens=64)
+                              "Reply with only the passphrase.", temperature=0.0)
             hits[f"{n}@{int(depth*100)}%"] = code in r.content
     ctx.metric("hits", hits)
     ctx.score(sum(hits.values()) / len(hits))
@@ -165,7 +165,7 @@ perf = suite("performance", "traditional", "Latency, time-to-first-token and thr
 @perf.case("short_reply", "Short reply latency")
 async def short_reply(ctx):
     """Time to first token and total latency for a tiny reply."""
-    r = await ctx.ask("Say hello in five words.", temperature=0.0, max_tokens=32)
+    r = await ctx.ask("Say hello in five words.", temperature=0.0)
     ctx.metric("ttft_s", round(r.ttft, 3) if r.ttft else None)
     ctx.metric("latency_s", round(r.latency, 3))
 
@@ -173,7 +173,7 @@ async def short_reply(ctx):
 @perf.case("long_generation", "Generation throughput")
 async def long_generation(ctx):
     """Decode speed on a ~500 token generation."""
-    r = await ctx.ask("Write a detailed 400-word story about a lighthouse keeper.", max_tokens=700)
+    r = await ctx.ask("Write a detailed 400-word story about a lighthouse keeper.", max_tokens=2048)
     ctx.metric("decode_tokens_per_sec", round(r.tokens_per_sec, 2) if r.tokens_per_sec else None)
     ctx.metric("completion_tokens", r.completion_tokens)
     ctx.metric("ttft_s", round(r.ttft, 3) if r.ttft else None)

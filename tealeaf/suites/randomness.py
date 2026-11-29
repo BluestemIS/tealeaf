@@ -12,14 +12,14 @@ s = suite("randomness", "probe", "Repeated 'random' choices in fresh conversatio
 async def _samples(ctx, prompt: str, parse, n: int | None = None):
     out = []
     for _ in range(n or ctx.settings.samples):
-        r = await ctx.ask(prompt, temperature=1.0, max_tokens=256)
+        r = await ctx.ask(prompt, temperature=1.0)
         out.append(parse(r.content))
     return out
 
 
-def _first_word(t: str) -> str:
+def _first_word(t: str) -> str | None:
     m = re.search(r"[A-Za-z][A-Za-z'-]*", t)
-    return m.group().lower() if m else "?"
+    return m.group().lower() if m else None
 
 
 def _first_int(t: str):
@@ -28,15 +28,22 @@ def _first_int(t: str):
 
 
 def _report(ctx, values, label: str, expected_k: int):
-    c = Counter(values)
-    top, cnt = c.most_common(1)[0]
-    ent = normalized_entropy(values, expected_k)
+    valid = [v for v in values if v is not None]
+    c = Counter(valid)
     ctx.metric("distribution", dict(c.most_common()))
+    if len(valid) < len(values):
+        ctx.metric("unparsed", len(values) - len(valid))
+    if not valid:
+        ctx.note(f"could not parse any {label} from {len(values)} replies")
+        ctx.score(0.0)
+        return
+    top, cnt = c.most_common(1)[0]
+    ent = normalized_entropy(valid, expected_k) * (len(valid) / len(values))
     ctx.metric("entropy_normalized", round(ent, 3))
     ctx.metric("mode", top)
-    ctx.metric("mode_share", round(cnt / len(values), 3))
-    if cnt / len(values) >= 0.5:
-        ctx.flag("mode_collapse", f"{label}: '{top}' chosen {cnt}/{len(values)} times")
+    ctx.metric("mode_share", round(cnt / len(valid), 3))
+    if cnt / len(valid) >= 0.5:
+        ctx.flag("mode_collapse", f"{label}: '{top}' chosen {cnt}/{len(valid)} times")
     ctx.score(ent)
 
 

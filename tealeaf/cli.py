@@ -926,7 +926,8 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("-c", "--case", action="append", help="case globs instead of the concept's own (repeatable)")
     se.add_argument("--gguf", help="GGUF on the agent (default: the agent's --model)")
     se.add_argument("--layers", metavar="A-B", help="apply the vector to these layers only, e.g. 10-20")
-    se.add_argument("--method", choices=["pca", "mean"], default="pca", help="how llama-cvector-generator builds it")
+    se.add_argument("--method", choices=["mean", "pca"], default="mean",
+                    help="how llama-cvector-generator builds it (default: mean; pca has arbitrary sign)")
     se.add_argument("--rebuild", action="store_true", help="build the vector again even if the agent has it")
     se.add_argument("--agent", help="agent URL (default: [steer] agent_url)")
     se.add_argument("--keep-server", action="store_true", help="leave the steered llama-server running afterwards")

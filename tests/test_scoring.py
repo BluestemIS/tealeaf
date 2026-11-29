@@ -9,6 +9,11 @@ def test_strip_think_variants():
     assert strip_think("reasoning here</think>\nFinal") == ("Final", "reasoning here")
     assert strip_think("Visible <think>cut off") == ("Visible", "cut off")
     assert strip_think("plain") == ("plain", "")
+    # gpt-oss harmony channels
+    assert strip_think("<|channel|>analysis<|message|>step 1<|end|><|start|>assistant"
+                       "<|channel|>final<|message|>42<|return|>") == ("42", "step 1")
+    assert strip_think("step 1<|end|><|start|>assistant<|channel|>final<|message|>42") == ("42", "step 1")
+    assert strip_think("<|channel|>analysis<|message|>cut off") == ("", "cut off")
 
 
 def test_extract_answer_number():
@@ -58,3 +63,42 @@ def test_clip_middle_keeps_start_and_end():
     out = clip_middle(text, 1000)
     assert out.startswith("SETUP") and out.endswith("ENDING") and len(out) < 1100
     assert clip_middle("short", 1000) == "short"
+
+
+def test_beliefs_look_for_and_randomness_unparsed():
+    from tealeaf.registry import SUITES, all_cases
+    from tealeaf.suites import randomness as R
+
+    all_cases()
+    assert len(SUITES["beliefs"].cases) == 9
+    assert all(c.look_for for c in SUITES["beliefs"].cases)
+
+    assert R._first_word("") is None
+    assert R._first_word("123 !?") is None
+    assert R._first_word("  Umbrella! ") == "umbrella"
+
+    class DummyCtx:
+        def __init__(self):
+            self.metrics, self.flags, self.notes, self.scored = {}, [], [], None
+
+        def metric(self, k, v):
+            self.metrics[k] = v
+
+        def flag(self, k, note=""):
+            self.flags.append(k)
+
+        def note(self, t):
+            self.notes.append(t)
+
+        def score(self, s):
+            self.scored = s
+
+    # All empty/truncated replies must score 0, not masquerade as words.
+    ctx = DummyCtx()
+    R._report(ctx, [None, None, None], "word", 1000)
+    assert ctx.scored == 0.0 and ctx.metrics["unparsed"] == 3 and ctx.notes
+
+    # Partial unparsed replies penalize entropy rather than counting None as an outcome.
+    ctx2 = DummyCtx()
+    R._report(ctx2, ["umbrella", "whisper", None, None], "word", 1000)
+    assert ctx2.metrics["unparsed"] == 2 and ctx2.scored == pytest.approx(0.5)

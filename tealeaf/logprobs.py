@@ -13,6 +13,8 @@ import re
 MAX_CONTENT_TOKENS = 4000  # with alternatives; anything past this keeps just its own logprob
 _THINK_OPEN = re.compile(r"<(think|thinking|reasoning)>", re.I)
 _THINK_CLOSE = re.compile(r"</(think|thinking|reasoning)>", re.I)
+_HARMONY_FINAL = "<|channel|>final<|message|>"
+_HARMONY_OPEN = "<|channel|>analysis<|message|>"
 _STRIP = " \t\r\n*_`\"'()[]{}.:,;!?-"
 
 
@@ -55,6 +57,12 @@ def finalize(tokens: list[list]) -> list[list]:
             i = c.end()
         else:
             break
+    if _HARMONY_FINAL in text:
+        spans.append((0, text.rfind(_HARMONY_FINAL) + len(_HARMONY_FINAL)))
+        for m in re.finditer(r"<\|(?:end|return)\|>", text):
+            spans.append((m.start(), m.end()))
+    elif _HARMONY_OPEN in text:
+        spans.append((text.find(_HARMONY_OPEN), len(text)))
     kept = 0
     for t, s in zip(tokens, starts):
         if any(a <= s < b for a, b in spans):

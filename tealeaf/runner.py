@@ -126,6 +126,7 @@ class Ctx:
         self.usage["calls"] += 1
         self.usage["prompt_tokens"] += reply.prompt_tokens or 0
         self.usage["completion_tokens"] += reply.completion_tokens or 0
+        self.usage["gen_seconds"] += max(0.0, reply.latency - (reply.ttft or 0))
         self.usage["latency"] += reply.latency
         if reply.finish_reason == "length":
             self.usage["truncated"] += 1

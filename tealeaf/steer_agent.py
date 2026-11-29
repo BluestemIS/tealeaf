@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_OPEN_THINK = re.compile(r"<(think|thinking|reasoning)>\s*$", re.I)
 SERVER_FLAGS = ("--control-vector-scaled", "--control-vector-layer-range")
 GENERATOR_FLAGS = ("--positive-file", "--negative-file", "--method")
 
@@ -192,8 +193,12 @@ class Agent:
             for p in pairs:
                 suffix = p.get("suffix", "")
                 for side, dest in (("positive", pos), ("negative", neg)):
-                    prompt = self._post("/apply-template", {"messages": p[side]})["prompt"] + suffix
-                    dest.append(prompt.replace("\n", "\\n"))  # the generator reads one prompt per line
+                    prompt = self._post("/apply-template", {"messages": p[side]})["prompt"]
+                    m = _OPEN_THINK.search(prompt)
+                    if m:  # template opened <think>: close it so suffix sits at the visible reply, not inside thought
+                        prompt = f"{prompt.rstrip()}\n\n</{m.group(1)}>\n\n"
+                    prompt += suffix
+                    dest.append(prompt.replace("\\", "\\\\").replace("\n", "\\n"))  # one prompt per line
             self.stop()  # free the GPU for the generator
             work = self.data_dir / "build" / mp.stem
             work.mkdir(parents=True, exist_ok=True)
@@ -208,7 +213,9 @@ class Agent:
                 rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
             if rc != 0 or not out.is_file():
                 raise AgentFailure(f"llama-cvector-generator failed (exit {rc}):\n" + self._tail("generator"))
-            out.with_suffix(".json").write_text(json.dumps({"model": mp.name, "method": method, "pairs": len(pairs)}))
+            out.with_suffix(".json").write_text(json.dumps({
+                "model": mp.name, "method": method, "pairs": len(pairs), "server_args": self.server_args,
+            }))
             job.update(status="done", vector=name, model=mp.name)
         except Exception as e:  # noqa: BLE001 - reported to the client through the job
             self.stop()
@@ -222,7 +229,7 @@ class BuildReq(BaseModel):
     name: str
     model: str | None = None
     pairs: list[dict]
-    method: str = "pca"
+    method: str = "mean"
 
 
 class ServeReq(BaseModel):
@@ -256,7 +263,7 @@ def create_agent_app(agent: Agent, token: str) -> FastAPI:
         running = agent.proc is not None and agent.proc.poll() is None
         return {"server": {**agent.state, "running": running, "port": agent.server_port},
                 "default_model": agent.default_model, "models": agent.models(), "vectors": agent.vectors(),
-                "busy": agent.lock.locked()}
+                "server_args": agent.server_args, "busy": agent.lock.locked()}
 
     @app.post("/vectors")
     def build(req: BuildReq):

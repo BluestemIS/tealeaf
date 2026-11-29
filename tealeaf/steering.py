@@ -114,7 +114,7 @@ class AgentClient:
     async def status(self) -> dict:
         return await self._call("GET", "/status")
 
-    async def build(self, name: str, model: str | None, pairs: list[dict], method: str = "pca", on_status=None) -> dict:
+    async def build(self, name: str, model: str | None, pairs: list[dict], method: str = "mean", on_status=None) -> dict:
         job = await self._call("POST", "/vectors", json={"name": name, "model": model, "pairs": pairs,
                                                          "method": method})
         last = None
@@ -146,7 +146,7 @@ def parse_scales(raw) -> list[float]:
 
 
 async def sweep(cfg: Config, store: Store, agent: AgentClient, concept: Concept, scales: list[float], *,
-                cases=None, gguf: str | None = None, layers: list[int] | None = None, method: str = "pca",
+                cases=None, gguf: str | None = None, layers: list[int] | None = None, method: str = "mean",
                 rebuild: bool = False, label: str = "", listeners=None, on_status=None, keep_server: bool = False) -> str:
     """Build the concept's vector if needed, then run its cases once per scale. Returns the sweep id."""
     say = on_status or (lambda msg: None)
@@ -158,7 +158,9 @@ async def sweep(cfg: Config, store: Store, agent: AgentClient, concept: Concept,
     if not model:
         raise AgentError("the agent has no default model; pass --gguf <file>")
     stem = model.rsplit("/", 1)[-1].removesuffix(".gguf")
-    have = any(v["name"] == concept.name and v["model_stem"] == stem for v in st.get("vectors", []))
+    sargs = st.get("server_args")
+    have = any(v["name"] == concept.name and v["model_stem"] == stem and v.get("method") == method
+               and v.get("server_args") == sargs for v in st.get("vectors", []))
     if rebuild or not have:
         say(f"building the {concept.name} vector for {model} ({len(prompt_pairs(concept))} prompt pairs)…")
         await agent.build(concept.name, model, prompt_pairs(concept), method, on_status=lambda s: say(f"  {s}…"))

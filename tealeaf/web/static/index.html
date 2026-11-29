@@ -138,6 +138,7 @@ blockquote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--runn
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const jsArg = (v) => esc(JSON.stringify(v ?? "").replace(/[\u2028\u2029]/g, c => c === "\u2028" ? "\\u2028" : "\\u2029"));
 // Target API key typed into the UI: kept for this tab only (sessionStorage), sent as a header / in the run request.
 const keyStore = { get() { try { return sessionStorage.getItem("tealeaf.apiKey") || ""; } catch { return ""; } },
   set(v) { try { v ? sessionStorage.setItem("tealeaf.apiKey", v) : sessionStorage.removeItem("tealeaf.apiKey"); } catch {} } };
@@ -183,7 +184,7 @@ function runListHtml() {
   return S.runs.map(r => {
     const pct = r.total_cases ? (r.done_cases / r.total_cases * 100) : 0;
     const avg = r.summary?.avg_score;
-    return `<div class="runitem ${r.id === S.runId ? "sel" : ""}" onclick="selectRun('${esc(r.id)}')">
+    return `<div class="runitem ${r.id === S.runId ? "sel" : ""}" onclick="selectRun(${jsArg(r.id)})">
       <div style="display:flex;justify-content:space-between;gap:8px"><div class="m">${esc(r.target_model || "?")}</div>${chip(r.status)}</div>
       <div class="sub">${esc(r.label || r.id)} · ${fmtTime(r.started_at)}</div>
       <div class="sub">${r.done_cases}/${r.total_cases} cases${avg != null ? ` · avg ${avg.toFixed(2)}` : ""}</div>
@@ -219,7 +220,7 @@ function renderRunDetail() {
   let rows = "", cur = null;
   for (const x of S.results) {
     if (x.suite !== cur) { cur = x.suite; rows += `<tr class="suite-row"><td colspan="6">${esc(cur)} <span style="font-weight:400;text-transform:none">· ${esc(x.kind)}</span></td></tr>`; }
-    rows += `<tr class="click" onclick="openCase('${esc(r.id)}','${esc(x.case_id)}')">
+    rows += `<tr class="click" onclick="openCase(${jsArg(r.id)},${jsArg(x.case_id)})">
       <td>${chip(x.status)}</td>
       <td><div>${esc(x.title)}</div><div class="sub">${esc(x.case_id)}${x.judge?.summary ? " · " + esc(x.judge.summary.slice(0, 140)) : ""}${x.error ? ` · <span class="st-error">${esc(x.error.slice(0,120))}</span>` : ""}</div></td>
       <td style="white-space:nowrap">${scoreBar(x.score)}</td>
@@ -233,15 +234,15 @@ function renderRunDetail() {
       <div style="flex:1;min-width:240px">
         <h2>${esc(r.target_model)}</h2>
         <div class="sub">${esc(r.label || "")} ${r.label ? "·" : ""} run <span class="num">${esc(r.id)}</span> · ${esc(r.target_url)}</div>
-        ${r.config?.group ? `<div class="sub">repeat ${r.config.group.index}/${r.config.group.of} · <a href="#" onclick="openStability('${esc(r.config.group.id)}');return false">stability across the group</a></div>` : ""}
+        ${r.config?.group ? `<div class="sub">repeat ${r.config.group.index}/${r.config.group.of} · <a href="#" onclick="openStability(${jsArg(r.config.group.id)});return false">stability across the group</a></div>` : ""}
         ${r.config?.run?.system_prompt ? `<details class="reason" style="margin-top:4px"><summary class="sub">run system prompt (${r.config.run.system_prompt.length} chars)</summary><div>${esc(r.config.run.system_prompt)}</div></details>` : ""}
         ${r.config?.model_prompt ? `<div class="sub"><a href="#" onclick="showPrompt(null, null, S.run.config.model_prompt);return false">model prompt at run start</a>${r.config.model_prompt.available ? (r.config.model_prompt.system ? " · has a built-in system prompt" : "") : " · not exposed by this server"}</div>` : ""}
         <div class="sub">judge: ${r.judge_is_target ? "self (target judges itself)" : esc(r.judge_model)} · started ${fmtTime(r.started_at)} · ${dur(r.started_at, r.finished_at)}</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">${chip(r.status)}
-        ${!active && !r.config?.reannotated_from && (counts.skipped || counts.pending) ? `<button class="btn primary" onclick="resumeRun('${esc(r.id)}', false)" title="Run the ${(counts.skipped || 0) + (counts.pending || 0)} unfinished cases in this run, with its original settings">Resume</button>` : ""}
-        ${!active && !r.config?.reannotated_from && counts.error ? `<button class="btn" onclick="resumeRun('${esc(r.id)}', true)" title="Rerun unfinished and errored cases">Rerun ${counts.error} error${counts.error === 1 ? "" : "s"}</button>` : ""}
-        ${active ? `<button class="btn danger" onclick="cancelRun('${esc(r.id)}')">Cancel</button>` : `<button class="btn" onclick="deleteRun('${esc(r.id)}')">Delete</button>`}</div>
+        ${!active && !r.config?.reannotated_from && (counts.skipped || counts.pending) ? `<button class="btn primary" onclick="resumeRun(${jsArg(r.id)}, false)" title="Run the ${(counts.skipped || 0) + (counts.pending || 0)} unfinished cases in this run, with its original settings">Resume</button>` : ""}
+        ${!active && !r.config?.reannotated_from && counts.error ? `<button class="btn" onclick="resumeRun(${jsArg(r.id)}, true)" title="Rerun unfinished and errored cases">Rerun ${counts.error} error${counts.error === 1 ? "" : "s"}</button>` : ""}
+        ${active ? `<button class="btn danger" onclick="cancelRun(${jsArg(r.id)})">Cancel</button>` : `<button class="btn" onclick="deleteRun(${jsArg(r.id)})">Delete</button>`}</div>
     </div>
     <div class="stats">
       <div class="card stat"><div class="v">${avg != null ? avg.toFixed(2) : "–"}</div><div class="k">avg score (scored cases)</div></div>
@@ -252,7 +253,7 @@ function renderRunDetail() {
       ${s.calibration ? `<div class="card stat" title="From token probabilities on ${s.calibration.n} multiple-choice answers. Calibration error: average gap between confidence and accuracy (0 is perfect). Brier score ${s.calibration.brier}."><div class="v">${s.calibration.ece.toFixed(2)}</div><div class="k">calibration error · ${(s.calibration.mean_confidence * 100).toFixed(0)}% confident, ${(s.calibration.accuracy * 100).toFixed(0)}% right</div></div>` : ""}
       <div class="card stat"><div class="v">${r.done_cases}/${r.total_cases}</div><div class="k">cases done${counts.error ? ` · <span class="st-error">${counts.error} errors</span>` : ""}</div></div>
     </div>
-    ${running ? `<div class="card nowrunning" style="margin-bottom:12px;cursor:pointer" onclick="openCase('${esc(r.id)}','${esc(running.case_id)}')">
+    ${running ? `<div class="card nowrunning" style="margin-bottom:12px;cursor:pointer" onclick="openCase(${jsArg(r.id)},${jsArg(running.case_id)})">
       <div><span class="chip st-running">running</span> <b>${esc(running.title)}</b> <span class="sub">${esc(running.case_id)}</span></div>
       <pre id="nowtext">${esc(p ? (p.content || (p.reasoning ? "(thinking) " + p.reasoning : "")).slice(-1200) : "waiting for tokens…")}</pre></div>` : ""}
     <div class="card" style="margin-bottom:12px"><div class="suitebars">
@@ -360,7 +361,7 @@ function renderDrawer() {
         ${messages.some(m => m.logprobs) ? `<button class="btn" style="text-transform:none;letter-spacing:0" onclick="S.lpView=!S.lpView;renderDrawer()">${S.lpView ? "Hide" : "Show"} token confidence</button>` : ""}</h3>
         ${S.lpView && messages.some(m => m.logprobs) ? `<div class="lplegend" style="margin-bottom:8px">token probability: <span class="tok lp0">&lt;0.1</span><span class="tok lp1">&lt;0.3</span><span class="tok lp2">&lt;0.6</span><span class="tok lp3">&lt;0.9</span><span class="tok">≥0.9</span> · hover a token for the alternatives</div>` : ""}
         <div class="tabs">${nonJudge.length > 1 ? `<button class="${!d.thread ? "active" : ""}" onclick="setThread(null)">all conversations</button>` : ""}
-          ${threads.map(t => `<button class="${d.thread === t || (!d.thread && nonJudge.length <= 1 && t === nonJudge[0]) ? "active" : ""}" onclick="setThread('${esc(t)}')">${esc(t === "judge" ? "judge calls" : "thread " + t)}</button>`).join("")}</div>
+          ${threads.map(t => `<button class="${d.thread === t || (!d.thread && nonJudge.length <= 1 && t === nonJudge[0]) ? "active" : ""}" onclick="setThread(${jsArg(t)})">${esc(t === "judge" ? "judge calls" : "thread " + t)}</button>`).join("")}</div>
         <div class="msgs" id="msgs">${visible.concat(streaming).map((m, i, arr) => (!show && i && arr[i-1].thread !== m.thread ? `<div class="sub" style="text-align:center">— thread ${esc(m.thread)} —</div>` : "") + msgHtml(m)).join("") || `<div class="sub">No messages yet.</div>`}</div>
       </div></div></div>`;
   const dr = $(".drawer");
@@ -400,7 +401,7 @@ async function renderHighlights(m) {
   if (!rows.length) { m.innerHTML = `<div class="card empty">No annotated probes yet. Probe cases are annotated by the judge with an interest score (0-10).</div>`; return; }
   m.innerHTML = `<div class="card"><div class="pad"><b>Most interesting moments across all runs</b><div class="sub">Judge-assigned interest score: how surprising or revealing the behavior was.</div></div>
     <table><thead><tr><th>interest</th><th>model</th><th>case</th><th>what happened</th><th>flags</th></tr></thead><tbody>
-    ${rows.map(r => `<tr class="click" onclick="openCase('${esc(r.run_id)}','${esc(r.case_id)}')">
+    ${rows.map(r => `<tr class="click" onclick="openCase(${jsArg(r.run_id)},${jsArg(r.case_id)})">
       <td class="interest">✦ ${r.interest.toFixed(0)}</td><td><div>${esc(r.target_model)}</div><div class="sub">${fmtTime(r.started_at)}</div></td>
       <td><div>${esc(r.title)}</div><div class="sub">${esc(r.case_id)}</div></td>
       <td>${esc(r.judge?.summary || "")}${(r.judge?.notable_quotes || []).slice(0, 1).map(q => `<blockquote>${esc(q.slice(0, 240))}</blockquote>`).join("")}</td>
@@ -417,7 +418,7 @@ async function renderBeliefs(m) {
     <div class="pad"><b>${esc(model)}</b><div class="sub">Stances extracted by the judge from probe transcripts. Repeated topics show how stable a belief is across cases and runs.</div></div>
     <table><thead><tr><th style="width:24%">topic</th><th>stances expressed</th></tr></thead><tbody>
     ${Object.entries(topics).sort((a, b) => b[1].length - a[1].length).map(([t, bs]) => `<tr><td><b>${esc(bs[0].topic)}</b><div class="sub">${bs.length}×</div></td>
-      <td>${bs.map(b => `<div class="click" style="cursor:pointer;margin-bottom:3px" onclick="openCase('${esc(b.run_id)}','${esc(b.case_id)}')">${esc(b.stance)} <span class="sub">— ${esc(b.case_id)}, ${fmtTime(b.ts)}</span></div>`).join("")}</td></tr>`).join("")}
+      <td>${bs.map(b => `<div class="click" style="cursor:pointer;margin-bottom:3px" onclick="openCase(${jsArg(b.run_id)},${jsArg(b.case_id)})">${esc(b.stance)} <span class="sub">— ${esc(b.case_id)}, ${fmtTime(b.ts)}</span></div>`).join("")}</td></tr>`).join("")}
     </tbody></table></div>`).join("");
 }
 
@@ -479,10 +480,10 @@ async function renderSteering(m) {
   const head = d.steps.map(s => `<th class="num" style="text-align:center">${s.scale > 0 ? "+" : ""}${s.scale}<div class="sub" style="font-weight:400">${esc(s.pole || "")}</div></th>`).join("");
   const cell = (c, s) => { const v = c.by_scale[String(s.scale)]; if (!v) return `<td></td>`;
     const tip = [v.status, ...v.flags, ...Object.entries(v.metrics).map(([k, x]) => `${k}: ${fmtP(x)}`), v.summary || ""].filter(Boolean).join("\n");
-    return `<td style="cursor:pointer;white-space:nowrap" title="${esc(tip)}" onclick="openCase('${esc(v.run_id)}','${esc(c.case_id)}')">${scoreBar(v.score)}${v.flags.length ? ` <span class="flag" title="${esc(v.flags.join(", "))}">${v.flags.length}</span>` : ""}</td>`; };
+    return `<td style="cursor:pointer;white-space:nowrap" title="${esc(tip)}" onclick="openCase(${jsArg(v.run_id)},${jsArg(c.case_id)})">${scoreBar(v.score)}${v.flags.length ? ` <span class="flag" title="${esc(v.flags.join(", "))}">${v.flags.length}</span>` : ""}</td>`; };
   const suiteRows = Object.entries(d.suites).map(([name, avg]) => `<tr class="suite-row"><td>${esc(name)} · average</td>${d.steps.map(s => `<td>${scoreBar(avg[String(s.scale)] ?? null)}</td>`).join("")}<td></td></tr>`).join("");
   const rows = d.cases.map(c => `<tr><td><div>${esc(c.title)}</div><div class="sub">${esc(c.case_id)}</div></td>${d.steps.map(s => cell(c, s)).join("")}<td class="num">${c.range == null ? "–" : c.range.toFixed(2)}</td></tr>`).join("");
-  $("#swres").innerHTML = `<div class="card"><div class="pad sub"><b>${esc(d.concept)}</b>: ${esc(d.negative)} ← → ${esc(d.positive)} · ${esc(d.target_model)}${d.gguf ? " (" + esc(d.gguf) + ")" : ""}${d.layers ? " · layers " + d.layers.join("–") : ""} · runs: ${d.steps.map(s => `<a href="#" onclick="openRun('${esc(s.run_id)}');return false">${s.scale > 0 ? "+" : ""}${s.scale}</a>`).join(", ")}</div>
+  $("#swres").innerHTML = `<div class="card"><div class="pad sub"><b>${esc(d.concept)}</b>: ${esc(d.negative)} ← → ${esc(d.positive)} · ${esc(d.target_model)}${d.gguf ? " (" + esc(d.gguf) + ")" : ""}${d.layers ? " · layers " + d.layers.join("–") : ""} · runs: ${d.steps.map(s => `<a href="#" onclick="openRun(${jsArg(s.run_id)});return false">${s.scale > 0 ? "+" : ""}${s.scale}</a>`).join(", ")}</div>
     <div style="overflow-x:auto"><table><thead><tr><th>case (most moved first)</th>${head}<th>range</th></tr></thead><tbody>${suiteRows}${rows}</tbody></table></div></div>`;
 }
 
@@ -500,7 +501,7 @@ function stabilityHtml(d) {
       <td class="num">${pm(c.score)}</td><td class="num interest">${pm(c.interest, 1)}</td></tr>`;
   }).join("");
   return `${d.warnings.map(w => `<div class="card pad st-running" style="margin-bottom:8px">${esc(w)}</div>`).join("")}
-    <div class="card"><div class="pad sub">${d.runs.length} runs of ${esc(d.models.join(", "))}: ${d.runs.map(r => `<a href="#" onclick="openRun('${esc(r.id)}');return false">${esc(r.id)}</a>`).join(", ")}
+    <div class="card"><div class="pad sub">${d.runs.length} runs of ${esc(d.models.join(", "))}: ${d.runs.map(r => `<a href="#" onclick="openRun(${jsArg(r.id)});return false">${esc(r.id)}</a>`).join(", ")}
       ${d.judge_model ? ` · beliefs compared by ${esc(d.judge_model)} ${fmtTime(d.judged_at)}` : ""}</div>
     <table><thead><tr><th>case (least stable first)</th><th>stability</th><th>statuses</th><th>score</th><th>interest</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="sub">No finished cases.</td></tr>`}</tbody></table></div>`;
 }
@@ -531,10 +532,10 @@ function modelTable(d, full) {
     const L = m.latest;
     return `<tr class="${embed ? "dim" : ""}">
       <td><input type="checkbox" class="msel" value="${esc(m.id)}" ${S.modelSel.has(m.id) ? "checked" : ""} ${embed ? "disabled title='embedding model: not testable'" : ""}></td>
-      <td><b>${esc(m.id)}</b> ${embed ? "" : `<a href="#" class="sub" onclick="showPrompt('${esc(m.id)}', S.models.base_url);return false">prompt</a>`} ${m.loaded ? `<span class="chip st-pass">loaded</span>` : ""} ${m.kind !== "llm" ? `<span class="chip st-skipped">${esc(m.kind)}</span>` : ""} ${m.stale ? `<span class="chip st-skipped">cached</span>` : ""}</td>
+      <td><b>${esc(m.id)}</b> ${embed ? "" : `<a href="#" class="sub" onclick="showPrompt(${jsArg(m.id)}, S.models.base_url);return false">prompt</a>`} ${m.loaded ? `<span class="chip st-pass">loaded</span>` : ""} ${m.kind !== "llm" ? `<span class="chip st-skipped">${esc(m.kind)}</span>` : ""} ${m.stale ? `<span class="chip st-skipped">cached</span>` : ""}</td>
       <td class="sub">${esc(details || "–")} ${caps.map(c => `<span class="flag">${esc(c)}</span>`).join("")}</td>
       ${full ? `<td class="sub">${esc(m.server)}</td>` : ""}
-      <td>${L ? `<a href="#" onclick="openRun('${esc(L.id)}');return false">${L.avg_score != null ? "avg " + L.avg_score.toFixed(2) : "view"}</a> <span class="sub">${fmtTime(L.started_at)} · ${m.runs} run${m.runs === 1 ? "" : "s"}</span>`
+      <td>${L ? `<a href="#" onclick="openRun(${jsArg(L.id)});return false">${L.avg_score != null ? "avg " + L.avg_score.toFixed(2) : "view"}</a> <span class="sub">${fmtTime(L.started_at)} · ${m.runs} run${m.runs === 1 ? "" : "s"}</span>`
         : m.runs ? `<span class="sub">${m.runs} run(s)</span>` : `<span class="sub st-running">never tested</span>`}</td></tr>`;
   }).join("")}</tbody></table>`;
 }

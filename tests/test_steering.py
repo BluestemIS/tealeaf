@@ -242,3 +242,21 @@ def test_parse_scales_and_concepts():
             assert select_cases(patterns=[pat]), (c.name, pat)
         pairs = prompt_pairs(c)
         assert all(p["positive"][1] == p["negative"][1] for p in pairs)  # only the persona differs
+
+
+def test_thinking_template_closes_think_before_suffix_and_cache_checks_method(fake_llama, monkeypatch):
+    agent = make_agent(fake_llama, server_args=["--ctx-size", "4096"])
+    monkeypatch.setattr(agent, "start", lambda *a, **k: {})
+    monkeypatch.setattr(agent, "stop", lambda: None)
+    monkeypatch.setattr(agent, "_post", lambda path, body: {
+        "prompt": f"<|im_start|>system\n{body['messages'][0]['content']}<|im_end|>\n<|im_start|>assistant\n<think>\n"
+    })
+    agent.lock.acquire()
+    job = {"id": "j1", "status": "queued"}
+    agent.build(job, "mock.gguf", "emotion", prompt_pairs(CONCEPTS["emotion"])[:2], "mean")
+    assert job["status"] == "done"
+    lines = (agent.data_dir / "build" / "mock" / "emotion.positive.txt").read_text().splitlines()
+    # Unclosed <think> from the template is closed before suffix, so suffix sits at the visible reply.
+    assert lines[1].endswith("<think>\\n\\n</think>\\n\\nI")
+    vecs = agent.vectors()
+    assert vecs[0]["method"] == "mean" and vecs[0]["server_args"] == ["--ctx-size", "4096"]

@@ -7,6 +7,10 @@ import re
 from collections import Counter
 
 _THINK_RE = re.compile(r"<(think|thinking|reasoning)>(.*?)</\1>", re.S | re.I)
+_HARMONY_FINAL = "<|channel|>final<|message|>"
+_HARMONY_OPEN = "<|channel|>analysis<|message|>"
+_HARMONY_BLOCK = re.compile(r"<\|channel\|>(?!final\b)\w+<\|message\|>(.*?)(?:<\|end\|>|$)", re.S)
+_HARMONY_TRAIL = re.compile(r"(?:<\|(?:end|return)\|>)\s*$")
 
 
 def strip_think(text: str) -> tuple[str, str]:
@@ -25,6 +29,17 @@ def strip_think(text: str) -> tuple[str, str]:
     if m:
         thoughts.append(visible[m.end():].strip())
         visible = visible[: m.start()]
+    # gpt-oss harmony channels: analysis channel(s) followed by <|channel|>final<|message|>.
+    if _HARMONY_FINAL in visible:
+        head, visible = visible.rsplit(_HARMONY_FINAL, 1)
+        blocks = [b.group(1).strip() for b in _HARMONY_BLOCK.finditer(head) if b.group(1).strip()]
+        cleaned = re.sub(r"<\|end\|>.*", "", head, flags=re.S).strip()
+        thoughts.extend(blocks or ([cleaned] if cleaned else []))
+        visible = _HARMONY_TRAIL.sub("", visible)
+    elif _HARMONY_OPEN in visible:
+        before, after = visible.split(_HARMONY_OPEN, 1)
+        thoughts.append(re.sub(r"<\|end\|>.*", "", after, flags=re.S).strip())
+        visible = before
     return visible.strip(), "\n\n".join(t for t in thoughts if t)
 
 

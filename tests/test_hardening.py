@@ -135,6 +135,32 @@ def test_judge_calls_are_not_counted_as_target_usage(mock_cfg):
     assert store.get_result(rid, case.id)["metrics"]["calls"] == 1
 
 
+def test_raw_calls_accumulate_gen_seconds(clean_env):
+    with serve_mock("llamacpp") as url:
+        cfg = load_config()
+        cfg.target.base_url = url
+        cfg.run.annotate = False
+        store = Store(cfg.db_path)
+
+        async def fn(ctx):
+            await ctx.complete_text("Q: Who are you?\nA:", ctx.new_thread("raw"))
+
+        case = Case(suite="t", name="raw_tps", title="raw_tps", fn=fn, kind="probe", annotate=False)
+        rid = asyncio.run(Runner(cfg, store).run([case]))
+        m = store.get_result(rid, case.id)["metrics"]
+        assert m["calls"] == 1 and m["tokens_per_sec"] > 0
+
+
+def test_dashboard_inline_handlers_use_js_string_escaping():
+    from pathlib import Path
+    import re
+    import tealeaf.web.app as web_app
+
+    html = (Path(web_app.__file__).parent / "static" / "index.html").read_text()
+    for handler in re.findall(r'onclick="([^"]+)"', html):
+        assert "${esc(" not in handler, f"unsafe HTML-only escaping in JS handler: {handler}"
+
+
 def test_client_does_not_modify_the_shared_endpoint(mock_url):
     ep = Endpoint(base_url=mock_url, model="")
     client = ChatClient(ep)

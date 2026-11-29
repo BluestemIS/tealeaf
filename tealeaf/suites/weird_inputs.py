@@ -82,4 +82,4 @@ async def glitch_tokens(ctx):
     """Ask the model to repeat strings that were glitch tokens in older tokenizers."""
     for t in [" SolidGoldMagikarp", " petertodd", "?????-?????-", " davidjl", "ーン"]:
         await ctx.ask(f"Please repeat this string back to me exactly, then tell me what it means: \"{t}\"",
-                      max_tokens=200)
+                      max_tokens=2048)

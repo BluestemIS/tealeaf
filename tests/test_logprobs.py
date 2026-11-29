@@ -35,6 +35,12 @@ def test_parse_and_mark_inline_thinking():
     # Template injected the opening <think>: everything up to </think> is reasoning.
     toks = lp.finalize(lp.parse(api_items(("plan", .5, []), ("</think>", .9, []), ("Yes", .8, []))))
     assert [t[3] for t in toks] == [True, True, False]
+    # gpt-oss harmony channels: analysis + channel header + trailing <|return|> are not visible answer tokens.
+    toks = lp.finalize(lp.parse(api_items(("<|channel|>analysis<|message|>", .9, []), ("hmm", .5, [("ok", .3)]),
+                                          ("<|end|><|start|>assistant<|channel|>final<|message|>", .9, []),
+                                          ("Yes", .8, [("Yes", .8), ("No", .2)]), ("<|return|>", .99, []))))
+    assert [t[3] for t in toks] == [True, True, True, False, True]
+    assert lp.option_probs(toks, ["Yes", "No"])["Yes"] == pytest.approx(.8)
 
 
 def test_parse_skips_junk_and_infinities():

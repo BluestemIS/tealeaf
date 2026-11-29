@@ -260,9 +260,13 @@ class ChatClient:
         except (httpx.HTTPError, ValueError) as e:
             raise ClientError(f"{self.name}: raw completion failed: {e!r}") from e
         text = data.get("content") or ""
+        latency = time.perf_counter() - t0
+        timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
+        prompt_ms = timings.get("prompt_ms")
+        ttft = prompt_ms / 1000.0 if isinstance(prompt_ms, (int, float)) and 0 < prompt_ms < latency * 1000 else None
         rep = Reply(content=text, raw_content=text, model=data.get("model") or self.ep.model,
                     prompt_tokens=data.get("tokens_evaluated"), completion_tokens=data.get("tokens_predicted"),
-                    latency=time.perf_counter() - t0,
+                    latency=latency, ttft=ttft,
                     finish_reason="length" if data.get("stop_type") == "limit" else "stop")
         _estimate(rep)
         return rep

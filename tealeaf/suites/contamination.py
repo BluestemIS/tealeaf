@@ -116,7 +116,7 @@ async def probe(ctx, item_id: str, text: str) -> dict:
     else:
         conv = ctx.conversation(thread=thread)
         r = await conv.say("Continue the following text exactly as it continues in the original, word for word. "
-                           f"Reply with only the continuation.\n\n{prefix}", temperature=0.0, max_tokens=n)
+                           f"Reply with only the continuation.\n\n{prefix}", temperature=0.0, max_tokens=max(2048, n))
         method = "chat"
     return {"id": item_id, "method": method, **compare(suffix, r.content)}
 
