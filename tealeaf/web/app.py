@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import socket
 import sys
 import traceback
@@ -15,7 +16,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from ..client import ClientError
+from ..client import ChatClient, ClientError
 from ..config import Config, derive_judge, key_for, restore_config
 from ..discovery import DiscoveryError, discover, match_models, model_prompt
 from ..registry import SUITES, all_cases, select_cases
@@ -64,6 +65,13 @@ class StartRun(BaseModel):
     api_key: str | None = None  # target API key from the UI (blank/None = config/env); kept in memory, never stored
 
 
+class JudgeTest(BaseModel):
+    base_url: str | None = None  # target endpoint: a judge derived from it shares its key only on the same server
+    api_key: str | None = None  # target key typed into the UI
+    judge_base_url: str | None = None
+    judge_model: str | None = None
+
+
 class ResumeRun(BaseModel):
     api_key: str | None = None  # keys aren't stored with a run; the UI resends the one it started with
 
@@ -94,6 +102,23 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
         """The target endpoint at `base_url`: a typed-in key, else the configured key if it's the same server."""
         url = (base_url or cfg.target.base_url).rstrip("/")
         return replace(cfg.target, base_url=url, api_key=(typed_key or "").strip() or key_for(url, cfg.target))
+
+    def judge_ep(target, judge_base_url: str | None, judge_model: str | None):
+        """The judge a run would use: the configured one, moved/renamed by the UI's fields; None = target judges
+        itself. A derived judge keeps the target's key only for the same server; a configured judge's key stays
+        with its server, and another URL gets TEALEAF_JUDGE_API_KEY."""
+        judge = replace(cfg.judge) if cfg.judge else None
+        if not (judge_model or judge_base_url):
+            return judge
+        jurl = (judge_base_url or "").strip().rstrip("/") or None
+        if judge is None:
+            judge = derive_judge(target, jurl)
+        elif jurl:
+            judge.api_key = key_for(jurl, judge) or os.environ.get("TEALEAF_JUDGE_API_KEY", "")
+            judge.base_url = jurl
+        if judge_model:
+            judge.model = judge_model.strip()
+        return judge
 
     @app.get("/")
     def index():
@@ -132,6 +157,31 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
             m["runs"] = h.get("runs", 0)
             m["latest"] = h.get("latest")
         return {"base_url": url, "models": found, "error": error, "configured": cfg.target.model}
+
+    @app.post("/api/judge/test")
+    async def judge_test(req: JudgeTest):
+        """Send the judge one short chat request, with the endpoint and key a run started with these fields
+        would use. Reports whether it answered; the key itself is never returned."""
+        judge = judge_ep(target_ep(req.base_url, req.api_key), req.judge_base_url, req.judge_model)
+        if judge is None:
+            return {"ok": None, "self": True,
+                    "message": "No separate judge: each target model judges itself (blank judge fields)."}
+        out = {"self": False, "base_url": judge.base_url, "model": judge.model, "has_key": bool(judge.api_key)}
+        client = ChatClient(replace(judge, timeout=min(judge.timeout, 60.0)), "judge")
+        try:
+            reply = await asyncio.wait_for(client.chat(
+                [{"role": "user", "content": "Connectivity check. Reply with the single word: OK"}],
+                max_tokens=256, logprobs=False), timeout=90)
+            return {**out, "ok": True, "model": client.model, "latency": round(reply.latency, 2),
+                    "reply": (reply.content or reply.reasoning or "").strip()[:200]}
+        except asyncio.TimeoutError:
+            return {**out, "ok": False, "model": client.model, "error": "no answer within 90 s"}
+        except ClientError as e:
+            return {**out, "ok": False, "model": client.model, "error": str(e)[:500]}
+        except Exception as e:  # noqa: BLE001 - a diagnostic: report any failure (bad URL...) instead of a 500
+            return {**out, "ok": False, "model": client.model, "error": f"{type(e).__name__}: {e}"[:500]}
+        finally:
+            await client.aclose()
 
     @app.get("/api/models/prompt")
     async def prompt(model: str, base_url: str | None = None, x_api_key: str | None = Header(None)):
@@ -223,15 +273,7 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
                 raise HTTPException(502, str(e))
         if not names:
             names = [""]  # empty -> runner picks the first chat model
-        if req.judge_model or req.judge_base_url:
-            jurl = (req.judge_base_url or "").rstrip("/") or None
-            if rc.judge is None:  # derived from the target: keeps its key only for the same server
-                rc.judge = derive_judge(rc.target, jurl)
-            elif jurl:  # a configured judge's key stays with its configured server
-                rc.judge.api_key = key_for(jurl, rc.judge)
-                rc.judge.base_url = jurl
-            if req.judge_model:
-                rc.judge.model = req.judge_model
+        rc.judge = judge_ep(rc.target, req.judge_base_url, req.judge_model)
         if req.samples:
             rc.run.samples = req.samples
         if req.conversation_turns:

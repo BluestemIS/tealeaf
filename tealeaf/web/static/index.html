@@ -593,7 +593,9 @@ async function renderNew(m) {
       <div class="card" id="npick" style="max-height:320px;overflow:auto"></div></div>
     <div class="grid2">
       <div><label>Judge base URL (blank = each model judges itself)</label><input type="text" id="jb" value="${esc(cfg.judge?.base_url || "")}"></div>
-      <div><label>Judge model</label><input type="text" id="jm" value="${esc(cfg.judge?.model || "")}"></div>
+      <div><label>Judge model (blank = the judge server's first model)</label>
+        <div style="display:flex;gap:8px"><input type="text" id="jm" value="${esc(cfg.judge?.model || "")}"><button class="btn" id="jtest" title="Send the judge one short request with the key a run would use">Test judge</button></div>
+        <div id="jres" class="sub" style="margin-top:4px;overflow-wrap:anywhere"></div></div>
       <div><label>Label</label><input type="text" id="nl" placeholder="optional"></div>
       <div class="grid2"><div><label>Samples (randomness)</label><input type="number" id="ns" value="${cfg.run.samples}" min="2"></div>
         <div><label>Conversation turns</label><input type="number" id="nt" value="${cfg.run.conversation_turns}" min="1"></div></div>
@@ -609,6 +611,7 @@ async function renderNew(m) {
   $("#nb").oninput = debounce(reload, 700);
   bindKeyInput("nk", reload);
   loadModelList(S.endpoint, $("#npick"), false);
+  $("#jtest").onclick = testJudge;
   $("#go").onclick = async () => {
     if (!S.modelSel.size) { $("#nerr").textContent = "Select at least one model."; return; }
     const body = {suites: [...document.querySelectorAll("input[name=suite]:checked")].map(x => x.value),
@@ -621,6 +624,21 @@ async function renderNew(m) {
       S.runId = r.run_id; await loadRuns(); await loadRun(r.run_id); setView("runs"); }
     catch (e) { $("#nerr").textContent = e.message; $("#go").disabled = false; }
   };
+}
+// Checks the judge the run form would use: same URL, model and API key resolution as starting a run.
+async function testJudge() {
+  const btn = $("#jtest"), out = $("#jres");
+  btn.disabled = true; out.className = "sub"; out.textContent = "Contacting the judge…";
+  try {
+    const r = await api("/api/judge/test", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({base_url: $("#nb").value.trim() || null, api_key: S.apiKey || null,
+        judge_base_url: $("#jb").value.trim() || null, judge_model: $("#jm").value.trim() || null})});
+    const where = r.self ? "" : `${esc(r.model || "(first model)")} at ${esc(r.base_url)} · ${r.has_key ? "API key sent" : "no API key sent"}`;
+    if (r.self) { out.textContent = r.message; }
+    else if (r.ok) { out.className = "st-pass"; out.innerHTML = `✓ Judge answered in ${r.latency}s · ${where}${r.reply ? ` · “${esc(r.reply.slice(0, 80))}”` : ""}`; }
+    else { out.className = "st-fail"; out.innerHTML = `✗ ${esc(r.error)}<br><span class="sub">${where}</span>`; }
+  } catch (e) { out.className = "st-fail"; out.textContent = e.message; }
+  finally { btn.disabled = false; }
 }
 function toggleAll(kind) { const bs = document.querySelectorAll(`.suitepick[data-kind=${kind}] input`); const on = ![...bs].every(b => b.checked); bs.forEach(b => b.checked = on); }
 
