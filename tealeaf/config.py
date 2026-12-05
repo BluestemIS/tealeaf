@@ -1,10 +1,12 @@
 """Configuration: tealeaf.toml + environment overrides."""
 from __future__ import annotations
 
+import ipaddress
 import os
 import tomllib
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 @dataclass
@@ -142,6 +144,32 @@ def same_url(a: str | None, b: str | None) -> bool:
 def key_for(url: str, source: Endpoint) -> str:
     """`source`'s API key if `url` is the server it belongs to, else "". A key is never sent to another host."""
     return source.api_key if same_url(url, source.base_url) else ""
+
+
+_LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa")
+KEY_VARS = {"target": "TEALEAF_API_KEY", "judge": "TEALEAF_JUDGE_API_KEY"}
+
+
+def is_local_url(url: str | None) -> bool:
+    """True for servers on this machine or the local network (loopback/private IPs, single-label or .lan/.local
+    names), which usually need no API key. Anything else is taken to be a hosted API."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    if not host:
+        return True  # not a URL we can judge; don't warn
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return host == "localhost" or "." not in host or host.endswith(_LOCAL_SUFFIXES)
+
+
+def missing_key_warning(ep: Endpoint | None, role: str) -> str | None:
+    """A warning when `ep` is a remote server but no API key will be sent: hosted APIs then answer 401, or a
+    misleading 404 "not found"."""
+    if ep is None or ep.api_key or is_local_url(ep.base_url):
+        return None
+    how = KEY_VARS[role] + (" or --api-key-env VAR, or type it in the dashboard" if role == "target" else "")
+    return f"no API key for the {role} at {ep.base_url}; hosted APIs will refuse it. Set {how}."
 
 
 def derive_judge(target: Endpoint, base_url: str | None = None) -> Endpoint:

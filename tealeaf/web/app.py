@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from ..client import ChatClient, ClientError
-from ..config import Config, derive_judge, key_for, restore_config
+from ..config import Config, derive_judge, key_for, missing_key_warning, restore_config
 from ..discovery import DiscoveryError, discover, match_models, model_prompt
 from ..registry import SUITES, all_cases, select_cases
 from ..runner import Runner
@@ -158,6 +158,13 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
             m["latest"] = h.get("latest")
         return {"base_url": url, "models": found, "error": error, "configured": cfg.target.model}
 
+    @app.post("/api/judge/check")
+    def judge_check(req: JudgeTest):
+        """Whether the judge the form would use has an API key, without contacting it (the form calls this as
+        you type)."""
+        judge = judge_ep(target_ep(req.base_url, req.api_key), req.judge_base_url, req.judge_model)
+        return {"self": judge is None, "warning": missing_key_warning(judge, "judge")}
+
     @app.post("/api/judge/test")
     async def judge_test(req: JudgeTest):
         """Send the judge one short chat request, with the endpoint and key a run started with these fields
@@ -166,7 +173,8 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
         if judge is None:
             return {"ok": None, "self": True,
                     "message": "No separate judge: each target model judges itself (blank judge fields)."}
-        out = {"self": False, "base_url": judge.base_url, "model": judge.model, "has_key": bool(judge.api_key)}
+        out = {"self": False, "base_url": judge.base_url, "model": judge.model, "has_key": bool(judge.api_key),
+               "warning": missing_key_warning(judge, "judge")}
         client = ChatClient(replace(judge, timeout=min(judge.timeout, 60.0)), "judge")
         try:
             reply = await asyncio.wait_for(client.chat(

@@ -7,8 +7,9 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from tealeaf.cli import _apply_overrides
-from tealeaf.config import load_config
+from tealeaf.cli import _apply_overrides, _warn_keys
+from tealeaf.client import ChatClient, ClientError
+from tealeaf.config import Endpoint, is_local_url, load_config, missing_key_warning
 from tealeaf.registry import select_cases
 from tealeaf.runner import Runner
 from tealeaf.storage import Store
@@ -177,3 +178,56 @@ def test_judge_test_reports_an_unreachable_server(clean_env, keyed_url):
     clean_env.setenv("TEALEAF_BASE_URL", keyed_url)
     d = _judge_test(load_config(), judge_base_url="not a url", judge_model="m")
     assert d["ok"] is False and d["error"], d
+
+
+@pytest.mark.parametrize("url,local", [
+    ("http://localhost:11434/v1", True), ("http://127.0.0.1:8080/v1", True), ("http://192.168.1.20:8000/v1", True),
+    ("http://[::1]:8080/v1", True), ("http://gpuserver:8080/v1", True), ("http://llm.lan/v1", True),
+    ("https://openrouter.ai/api/v1", False), ("https://api.openai.com/v1", False), ("http://8.8.8.8/v1", False),
+])
+def test_is_local_url(url, local):
+    assert is_local_url(url) is local
+
+
+def test_missing_key_warning_only_for_remote_servers_without_a_key():
+    assert missing_key_warning(Endpoint(base_url="http://localhost:8080/v1"), "judge") is None
+    assert missing_key_warning(Endpoint(base_url="https://openrouter.ai/api/v1", api_key="k"), "judge") is None
+    assert missing_key_warning(None, "judge") is None
+    w = missing_key_warning(Endpoint(base_url="https://openrouter.ai/api/v1"), "judge")
+    assert "TEALEAF_JUDGE_API_KEY" in w
+    assert "TEALEAF_API_KEY" in missing_key_warning(Endpoint(base_url="https://openrouter.ai/api/v1"), "target")
+
+
+def test_cli_run_warns_about_a_keyless_remote_judge(clean_env, capsys):
+    clean_env.setenv("TEALEAF_JUDGE_BASE_URL", "https://openrouter.ai/api/v1")
+    clean_env.setenv("TEALEAF_JUDGE_MODEL", "deepseek/x")
+    cfg = load_config()
+    _warn_keys(cfg.target, cfg.judge)
+    err = capsys.readouterr().err
+    assert "no API key for the judge" in err and "TEALEAF_JUDGE_API_KEY" in err
+    clean_env.setenv("TEALEAF_JUDGE_API_KEY", "k")
+    cfg = load_config()
+    _warn_keys(cfg.target, cfg.judge)
+    assert capsys.readouterr().err == ""
+
+
+def test_rejected_request_without_a_key_says_so(clean_env, judge_keyed_url):
+    async def go():
+        c = ChatClient(Endpoint(base_url=judge_keyed_url, model="mock-small:1b"), "judge")
+        try:
+            await c.chat([{"role": "user", "content": "hi"}])
+        finally:
+            await c.aclose()
+    with pytest.raises(ClientError, match="no API key was sent; set TEALEAF_JUDGE_API_KEY"):
+        asyncio.run(go())
+
+
+def test_dashboard_judge_check_warns_without_contacting_the_judge(clean_env, keyed_url):
+    clean_env.setenv("TEALEAF_BASE_URL", keyed_url)
+    cfg = load_config()
+    with TestClient(create_app(cfg, Store(cfg.db_path)), base_url="http://localhost", headers={"X-Tealeaf": "1"}) as c:
+        remote = {"judge_base_url": "https://openrouter.ai/api/v1", "judge_model": "deepseek/x"}
+        assert "TEALEAF_JUDGE_API_KEY" in c.post("/api/judge/check", json=remote).json()["warning"]
+        assert c.post("/api/judge/check", json={}).json() == {"self": True, "warning": None}
+        clean_env.setenv("TEALEAF_JUDGE_API_KEY", "k")
+        assert c.post("/api/judge/check", json=remote).json()["warning"] is None

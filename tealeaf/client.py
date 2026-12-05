@@ -10,7 +10,7 @@ from typing import Awaitable, Callable
 import httpx
 
 from . import logprobs as lpmod
-from .config import Endpoint
+from .config import KEY_VARS, Endpoint
 from .scoring import strip_think
 
 
@@ -107,6 +107,13 @@ class ChatClient:
             raise ClientError(f"{self.name}: cannot list models at {self.ep.base_url}: {e}") from e
         return [m.get("id") for m in r.json().get("data", []) if m.get("id")]
 
+    def _no_key_hint(self, code: int) -> str:
+        """Hosted APIs answer a request without a key with 401, 403 or even 404 "model not found": say so."""
+        if code not in (401, 403, 404) or self.ep.api_key:
+            return ""
+        var = KEY_VARS.get(self.name, "the API key setting")
+        return f" (no API key was sent; set {var})"
+
     async def resolve_model(self) -> str:
         """If no model is configured, use the first chat-capable one (loaded models first)."""
         if not self.ep.model:
@@ -195,7 +202,7 @@ class ChatClient:
                     last_err = e
                     await asyncio.sleep(_retry_after(e.response, attempts))
                     continue
-                raise ClientError(f"{self.name}: HTTP {code}: {body}") from e
+                raise ClientError(f"{self.name}: HTTP {code}: {body}{self._no_key_hint(code)}") from e
             except (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError) as e:
                 last_err = e
                 if attempts < MAX_ATTEMPTS:

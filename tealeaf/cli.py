@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .client import ClientError
-from .config import derive_judge, key_for, load_config, restore_config
+from .config import derive_judge, key_for, load_config, missing_key_warning, restore_config
 from .discovery import DiscoveryError, ModelInfo, PromptInfo, discover, match_models, model_prompt
 from .registry import SUITES, all_cases, select_cases
 from .runner import Runner
@@ -29,6 +29,14 @@ if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
 
 def _fmt_score(s):
     return "  -  " if s is None else f"{s:5.2f}"
+
+
+def _warn_keys(target, judge):
+    """Warn up front about a remote target/judge with no API key (it would fail with 401 or 404)."""
+    for ep, role in ((target, "target"), (judge, "judge")):
+        w = missing_key_warning(ep, role)
+        if w:
+            print(f"{C['yellow']}warning: {w}{C['reset']}", file=sys.stderr)
 
 
 def _apply_overrides(cfg, a):
@@ -170,6 +178,7 @@ async def cmd_run(a):
         sys.exit(str(e))
     if not cases:
         sys.exit("no cases match the selection (see `tealeaf list`)")
+    _warn_keys(cfg.target, cfg.judge)
     opik_make = _opik_factory(cfg)
     models = await _choose_models(cfg, store, interactive=sys.stdin.isatty() and not a.yes)
     if not models:
@@ -587,6 +596,7 @@ async def cmd_resume(a):
     if not todo:
         hint = f" ({errors} errored case(s): add --errors to rerun them)" if errors and not a.errors else ""
         sys.exit(f"run {run['id']} has nothing left to run{hint}")
+    _warn_keys(cfg.target, cfg.judge)
     jm = "(self)" if cfg.judge is None else cfg.judge.model
     print(f"{C['bold']}resuming run {run['id']}{C['reset']}  target={cfg.target.model} @ {cfg.target.base_url}  "
           f"judge={jm}  cases={len(todo)} of {len(results)}")
@@ -672,6 +682,7 @@ async def cmd_annotate(a):
     # Today's target key goes along only if the source run used the same server.
     cfg.target = replace(cfg.target, base_url=src["target_url"], model=src["target_model"], extra={},
                          api_key=key_for(src["target_url"], cfg.target))
+    _warn_keys(cfg.target if cfg.judge is None else None, cfg.judge)  # only the judge is called
     runner = Runner(cfg, store, listeners=[Printer(len(ids), False)])
     jm = "(self)" if runner.judge_is_target else runner.judge_client.model
     print(f"{C['bold']}re-annotating run {src['id']}{C['reset']}  ({src['target_model']}, was judged by "

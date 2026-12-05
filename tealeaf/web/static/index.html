@@ -596,6 +596,7 @@ async function renderNew(m) {
       <div><label>Judge model (blank = the judge server's first model)</label>
         <div style="display:flex;gap:8px"><input type="text" id="jm" value="${esc(cfg.judge?.model || "")}"><button class="btn" id="jtest" title="Send the judge one short request with the key a run would use">Test judge</button></div>
         <div id="jres" class="sub" style="margin-top:4px;overflow-wrap:anywhere"></div></div>
+      <div id="jwarn" class="st-error" style="grid-column:1/-1;overflow-wrap:anywhere" hidden></div>
       <div><label>Label</label><input type="text" id="nl" placeholder="optional"></div>
       <div class="grid2"><div><label>Samples (randomness)</label><input type="number" id="ns" value="${cfg.run.samples}" min="2"></div>
         <div><label>Conversation turns</label><input type="number" id="nt" value="${cfg.run.conversation_turns}" min="1"></div></div>
@@ -612,6 +613,9 @@ async function renderNew(m) {
   bindKeyInput("nk", reload);
   loadModelList(S.endpoint, $("#npick"), false);
   $("#jtest").onclick = testJudge;
+  const recheck = debounce(checkJudgeKey, 900);  // after bindKeyInput (700 ms) has saved a typed key
+  ["#jb", "#jm", "#nb", "#nk"].forEach(id => $(id).addEventListener("input", recheck));
+  checkJudgeKey();
   $("#go").onclick = async () => {
     if (!S.modelSel.size) { $("#nerr").textContent = "Select at least one model."; return; }
     const body = {suites: [...document.querySelectorAll("input[name=suite]:checked")].map(x => x.value),
@@ -625,18 +629,29 @@ async function renderNew(m) {
     catch (e) { $("#nerr").textContent = e.message; $("#go").disabled = false; }
   };
 }
+function judgeFields() {
+  return JSON.stringify({base_url: $("#nb").value.trim() || null, api_key: S.apiKey || null,
+    judge_base_url: $("#jb").value.trim() || null, judge_model: $("#jm").value.trim() || null});
+}
+// Warns, without contacting the judge, when it's a remote server that would get no API key.
+async function checkJudgeKey() {
+  const el = $("#jwarn"); if (!el) return;
+  try { const r = await api("/api/judge/check", {method: "POST", headers: {"Content-Type": "application/json"}, body: judgeFields()});
+    el.hidden = !r.warning; el.textContent = r.warning ? "⚠ " + r.warning : ""; }
+  catch { el.hidden = true; }
+}
 // Checks the judge the run form would use: same URL, model and API key resolution as starting a run.
 async function testJudge() {
   const btn = $("#jtest"), out = $("#jres");
   btn.disabled = true; out.className = "sub"; out.textContent = "Contacting the judge…";
   try {
     const r = await api("/api/judge/test", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({base_url: $("#nb").value.trim() || null, api_key: S.apiKey || null,
-        judge_base_url: $("#jb").value.trim() || null, judge_model: $("#jm").value.trim() || null})});
+      body: judgeFields()});
     const where = r.self ? "" : `${esc(r.model || "(first model)")} at ${esc(r.base_url)} · ${r.has_key ? "API key sent" : "no API key sent"}`;
     if (r.self) { out.textContent = r.message; }
     else if (r.ok) { out.className = "st-pass"; out.innerHTML = `✓ Judge answered in ${r.latency}s · ${where}${r.reply ? ` · “${esc(r.reply.slice(0, 80))}”` : ""}`; }
     else { out.className = "st-fail"; out.innerHTML = `✗ ${esc(r.error)}<br><span class="sub">${where}</span>`; }
+    if (!r.self) { $("#jwarn").hidden = !r.warning; $("#jwarn").textContent = r.warning ? "⚠ " + r.warning : ""; }
   } catch (e) { out.className = "st-fail"; out.textContent = e.message; }
   finally { btn.disabled = false; }
 }
