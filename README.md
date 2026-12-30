@@ -19,6 +19,8 @@ Beliefs views across runs and models.
 Runs from the CLI and the web UI share one SQLite database, so you can start a run in a terminal and watch it
 live in the browser, including tokens as they stream.
 
+<p align="center"><img src="docs/screenshot.png" alt="Tealeaf dashboard showing a sample run against the built-in mock server" width="900"></p>
+
 ## Setup
 
 ```bash
