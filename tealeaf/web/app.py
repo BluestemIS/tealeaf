@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+import time
 import traceback
 from dataclasses import replace
 from pathlib import Path
@@ -78,11 +79,13 @@ class ResumeRun(BaseModel):
 
 class StabilityJudge(BaseModel):
     refs: list[str]  # a group id, or two or more run ids
+    api_key: str | None = None
 
 
 def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
     app = FastAPI(title="Tealeaf")
     tasks: dict[str, asyncio.Task] = {}
+    last_prune = [time.monotonic()]
     store.mark_stale_runs()
     store.prune_events()
 
@@ -109,13 +112,17 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
         with its server, and another URL gets TEALEAF_JUDGE_API_KEY."""
         judge = replace(cfg.judge) if cfg.judge else None
         if not (judge_model or judge_base_url):
+            if judge and not judge.api_key:
+                judge.api_key = key_for(judge.base_url, target)
             return judge
         jurl = (judge_base_url or "").strip().rstrip("/") or None
         if judge is None:
             judge = derive_judge(target, jurl)
         elif jurl:
-            judge.api_key = key_for(jurl, judge) or os.environ.get("TEALEAF_JUDGE_API_KEY", "")
+            judge.api_key = key_for(jurl, judge) or os.environ.get("TEALEAF_JUDGE_API_KEY", "") or key_for(jurl, target)
             judge.base_url = jurl
+        elif not judge.api_key:
+            judge.api_key = key_for(judge.base_url, target)
         if judge_model:
             judge.model = judge_model.strip()
         return judge
@@ -211,7 +218,7 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
     @app.delete("/api/runs/{run_id}")
     def delete_run(run_id: str):
         r = store.get_run(run_id)
-        if r and r["status"] in ("running", "cancelling", "queued"):
+        if run_id in tasks or (r and r["status"] in ("running", "cancelling", "queued")):
             raise HTTPException(409, "run is active; cancel it first")
         store.delete_run(run_id)
         return {"ok": True}
@@ -236,22 +243,34 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
         r = store.get_run(run_id)
         if not r:
             raise HTTPException(404)
-        if r["status"] in ("running", "cancelling", "queued"):
-            raise HTTPException(409, f"run is {r['status']}")
+        if run_id in tasks or r["status"] in ("running", "cancelling", "queued"):
+            raise HTTPException(409, f"run is {r['status'] if run_id not in tasks else 'running'}")
         if (r.get("config") or {}).get("reannotated_from"):
             raise HTTPException(400, "re-annotation runs can't be resumed; annotate the source run again")
-        rc = restore_config(cfg, r.get("config") or {})
-        if req and req.api_key:
-            rc = replace(rc, target=replace(rc.target, api_key=req.api_key))
+        typed_key = (req.api_key or "").strip() or None if req else None
+        rc = restore_config(cfg, r.get("config") or {}, target_api_key=typed_key)
         runner = Runner(rc, store,
                         opik=opik_factory() if opik_factory else None)
         redo = {"pending", "running", "skipped"} | ({"error"} if errors else set())
         if not any(x["status"] in redo for x in store.get_results(run_id)):
+            await runner.target.aclose()
+            if not runner.judge_is_target:
+                await runner.judge_client.aclose()
             raise HTTPException(400, "nothing left to run" + ("" if errors else " (errored cases need errors=true)"))
         try:
             await runner.target.resolve_model()
+            if not runner.judge_is_target:
+                await runner.judge_client.resolve_model()
         except ClientError as e:
+            await runner.target.aclose()
+            if not runner.judge_is_target:
+                await runner.judge_client.aclose()
             raise HTTPException(502, str(e))
+        if run_id in tasks:
+            await runner.target.aclose()
+            if not runner.judge_is_target:
+                await runner.judge_client.aclose()
+            raise HTTPException(409, "run is already resuming")
         async def go():
             try:
                 await runner.resume(run_id, include_errors=errors)
@@ -343,8 +362,18 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
     @app.post("/api/stability/judge")
     async def stability_judge(req: StabilityJudge):
         key, ids = _resolve(req.refs)
+        r0 = store.get_run(ids[0]) or {}
+        tep = target_ep(r0.get("target_url"), req.api_key)
+        if r0.get("target_model"):
+            tep = replace(tep, model=r0["target_model"])
+        if cfg.judge:
+            jep = replace(cfg.judge)
+            if not jep.api_key:
+                jep.api_key = key_for(jep.base_url, tep)
+        else:
+            jep = replace(tep, temperature=0.0, extra={})
         try:
-            await judge_consistency(store, key, ids, cfg.judge_endpoint())
+            await judge_consistency(store, key, ids, jep)
         except ClientError as e:
             raise HTTPException(502, str(e))
         return compute(store, key, ids)
@@ -410,6 +439,9 @@ def create_app(cfg: Config, store: Store, opik_factory=None) -> FastAPI:
                     yield f"id: {e['id']}\nevent: {e['type']}\ndata: {data}\n\n"
                 idle = 0 if evs else idle + 1
                 if idle and idle % 30 == 0:
+                    if time.monotonic() - last_prune[0] > 3600:
+                        last_prune[0] = time.monotonic()
+                        store.prune_events()
                     yield ": keepalive\n\n"
                 await asyncio.sleep(0.25 if evs else 0.5)
 

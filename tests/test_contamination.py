@@ -29,6 +29,12 @@ def test_split_keeps_text_and_never_ends_the_prompt_with_a_space():
         assert prefix + suffix == text
         assert prefix == prefix.rstrip() and suffix[0].isspace()
         assert abs(len(re.findall(r"\S+", prefix)) - len(re.findall(r"\S+", suffix))) <= 1  # halves by token
+    # Space-free punctuation-separated items and single tokens still split into two non-empty halves.
+    no_spaces = ",".join(f"word{i}" for i in range(20))
+    p, s = C.split_half(no_spaces)
+    assert p and s and p + s == no_spaces
+    p2, s2 = C.split_half("supercalifragilistic")
+    assert p2 and s2 and p2 + s2 == "supercalifragilistic"
 
 
 def test_compare_ignores_punctuation_and_measures_the_verbatim_run():

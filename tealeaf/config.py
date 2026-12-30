@@ -232,12 +232,12 @@ def load_config(path: str | None = None) -> Config:
                   source=str(cfg_path) if cfg_path else None, web=web, steer=steer)
 
 
-def restore_config(current: Config, stored: dict) -> Config:
+def restore_config(current: Config, stored: dict, *, target_api_key: str | None = None) -> Config:
     """Rebuild the config a run was started with (from runs.config), to continue it with identical settings.
 
-    API keys aren't stored, so they come from the current config/env, and only for the same server: the target's
-    key from `current.target`, the judge's from `current.judge`, else TEALEAF_JUDGE_API_KEY. A run that used
-    another server gets no key; pass one explicitly (`--api-key-env`, or the dashboard's key box)."""
+    API keys aren't stored, so they come from the current config/env (or `target_api_key` when given explicitly),
+    and only for the same server: the target's key from `current.target`, the judge's from `current.judge`, else
+    TEALEAF_JUDGE_API_KEY (or the target's key when the judge shares the target's server)."""
     def ep(base: Endpoint, data: dict) -> Endpoint:
         names = {f.name for f in fields(Endpoint)} - {"api_key"}
         out = replace(base, **{k: v for k, v in (data or {}).items() if k in names})
@@ -245,12 +245,16 @@ def restore_config(current: Config, stored: dict) -> Config:
         return out
 
     target = ep(current.target, stored.get("target") or {})
+    if target_api_key:
+        target.api_key = target_api_key
     judge = None
     if stored.get("judge"):
         jurl = stored["judge"].get("base_url") or target.base_url
         base = current.judge if current.judge and same_url(jurl, current.judge.base_url) else \
             derive_judge(target, jurl)
         judge = ep(base, stored["judge"])
+        if not judge.api_key:
+            judge.api_key = key_for(judge.base_url, target)
     rnames = {f.name for f in fields(RunSettings)}
     run = replace(current.run, **{k: v for k, v in (stored.get("run") or {}).items() if k in rnames})
     return replace(current, target=target, judge=judge, run=run)

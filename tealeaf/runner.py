@@ -13,9 +13,8 @@ from .client import ChatClient, Reply
 from .config import Config
 from .discovery import model_prompt
 from .registry import Case
-from . import logprobs as lpmod
-from .scoring import clip_middle, extract_json
-from .storage import Store
+from .scoring import clip_middle, extract_json, strip_think
+from .storage import Store, summarize_results
 
 
 class Cancelled(Exception):
@@ -100,7 +99,7 @@ class Ctx:
 
     async def continue_raw(self, messages: list[dict], prefix: str, thread: str, *, purpose: str = "",
                            max_tokens: int | None = None, temperature: float = 0.0,
-                           stop: list[str] | None = None) -> Reply:
+                           stop: list[str] | None = None, strip_reasoning: bool = False) -> Reply:
         """Put `prefix` in the target's mouth (raw text after the assistant turn starts, e.g. a partial chain of
         thought) and let it continue; with no prefix, the model answers `messages` exactly as rendered (useful for
         messages the chat API would treat differently). llama.cpp only; check `await ctx.target.raw_info()` first.
@@ -108,7 +107,8 @@ class Ctx:
         prompt = await self.target.render(messages) + prefix
         tag = {"purpose": purpose} if purpose else {}
         shown = (prefix, {"injected": True, **tag}) if prefix else None
-        return await self._raw(prompt, thread, "assistant", shown, tag, max_tokens, temperature, stop)
+        return await self._raw(prompt, thread, "assistant", shown, tag, max_tokens, temperature, stop,
+                               strip_reasoning=strip_reasoning)
 
     async def complete_text(self, text: str, thread: str, *, purpose: str = "", max_tokens: int | None = None,
                             temperature: float = 0.0, stop: list[str] | None = None) -> Reply:
@@ -119,10 +119,13 @@ class Ctx:
                                temperature, stop)
 
     async def _raw(self, prompt: str, thread: str, shown_role: str, shown: tuple[str, dict] | None, tag: dict,
-                   max_tokens: int | None, temperature: float, stop: list[str] | None = None) -> Reply:
+                   max_tokens: int | None, temperature: float, stop: list[str] | None = None,
+                   *, strip_reasoning: bool = False) -> Reply:
         if self.runner.cancel_requested():
             raise Cancelled()
         reply = await self.target.complete_raw(prompt, max_tokens=max_tokens, temperature=temperature, stop=stop)
+        if strip_reasoning:
+            reply.content, reply.reasoning = strip_think(reply.content)
         self.usage["calls"] += 1
         self.usage["prompt_tokens"] += reply.prompt_tokens or 0
         self.usage["completion_tokens"] += reply.completion_tokens or 0
@@ -132,7 +135,8 @@ class Ctx:
             self.usage["truncated"] += 1
         if shown:
             self.record(thread, shown_role, shown[0], meta=shown[1])
-        self.record(thread, "assistant", reply.content, meta={**reply.stats(), "continued": True, **tag})
+        self.record(thread, "assistant", reply.content, reply.reasoning,
+                    meta={**reply.stats(), "continued": True, **tag})
         return reply
 
     def conversation(self, system: str | None = None, *, thread: str | None = None, client: ChatClient | None = None,
@@ -547,39 +551,4 @@ class Runner:
         return "\n\n".join(lines)
 
     def summarize(self) -> dict:
-        results = self.store.get_results(self.run_id)
-        by_suite: dict[str, dict] = {}
-        tok = gen = 0.0
-        for r in results:
-            s = by_suite.setdefault(r["suite"], {"kind": r["kind"], "n": 0, "pass": 0, "fail": 0, "error": 0,
-                                                 "observed": 0, "skipped": 0, "scores": []})
-            s["n"] += 1
-            if r["status"] in s:
-                s[r["status"]] += 1
-            if r["score"] is not None:
-                s["scores"].append(r["score"])
-            m = r.get("metrics") or {}
-            if isinstance(m, dict) and m.get("tokens_per_sec") and m.get("completion_tokens"):
-                tok += m["completion_tokens"]
-                gen += m["completion_tokens"] / m["tokens_per_sec"]
-        all_scores = []
-        for s in by_suite.values():
-            sc = s.pop("scores")
-            all_scores += sc
-            s["avg_score"] = round(sum(sc) / len(sc), 4) if sc else None
-        top = sorted((r for r in results if r["interest"] is not None), key=lambda r: -r["interest"])[:8]
-        # Calibration: cases that report the model's confidence in its answer (from token probabilities) and
-        # whether it was right, e.g. the knowledge multiple-choice questions.
-        pairs = [(m["confidence"], m["correct"]) for r in results for m in [r.get("metrics") or {}]
-                 if isinstance(m, dict) and isinstance(m.get("confidence"), (int, float)) and "correct" in m]
-        return {
-            "calibration": lpmod.calibration(pairs),
-            "suites": by_suite,
-            "avg_score": round(sum(all_scores) / len(all_scores), 4) if all_scores else None,
-            "counts": {k: sum(1 for r in results if r["status"] == k)
-                       for k in ("pass", "fail", "error", "observed", "skipped")},
-            "tokens_per_sec": round(tok / gen, 2) if gen else None,
-            "top_interest": [{"case_id": r["case_id"], "interest": r["interest"],
-                              "summary": (r.get("judge") or {}).get("summary") if isinstance(r.get("judge"), dict)
-                              else None} for r in top],
-        }
+        return summarize_results(self.store.get_results(self.run_id))

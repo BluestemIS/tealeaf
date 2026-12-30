@@ -83,3 +83,19 @@ def test_restore_config_keys_come_from_current_config(monkeypatch):
     assert (c.judge.model, c.judge.api_key) == ("j", "judge-key")
     assert c.run.samples == 3
     assert restore_config(now, {**stored, "judge": None}).judge is None  # it judged itself
+
+
+def test_stale_interrupted_run_computes_summary_and_appears_in_history(setup):
+    cfg, store = setup
+    cases = select_cases(patterns=["reasoning.*"])[:2]
+    rid = asyncio.run(Runner(cfg, store).run(cases, "partial"))
+    # Simulate a process crash mid-run: status='running', dead PID, summary=None, second case still pending.
+    store.clear_result(rid, cases[1].id)
+    store.update_run(rid, status="running", pid=999_999_999, summary=None, finished_at=None)
+    store.mark_stale_runs()
+    run = store.get_run(rid)
+    assert run["status"] == "interrupted"
+    assert run["summary"] is not None and run["summary"]["counts"]["skipped"] == 1
+    assert run["summary"]["avg_score"] is not None
+    hist = store.model_history()[(run["target_url"], run["target_model"])]
+    assert hist["latest"]["id"] == rid and hist["latest"]["avg_score"] == run["summary"]["avg_score"]

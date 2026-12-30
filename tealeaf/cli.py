@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import fnmatch
 import json
 import os
@@ -58,9 +59,9 @@ def _apply_overrides(cfg, a):
     if getattr(a, "api_key_env", None):
         key = _key_from_env(a.api_key_env)
         cfg.target.api_key = key
-        # A judge derived from the target shares its key only when it's the same server.
-        if derived and cfg.judge.base_url.rstrip("/") == cfg.target.base_url.rstrip("/"):
-            cfg.judge.api_key = key
+        # A judge on the same server without its own key shares the target's key.
+        if cfg.judge and (derived or not cfg.judge.api_key):
+            cfg.judge.api_key = key_for(cfg.judge.base_url, cfg.target) or cfg.judge.api_key
     for k in ("samples", "conversation_turns", "concurrency"):
         v = getattr(a, k, None)
         if v:
@@ -210,6 +211,7 @@ async def cmd_run(a):
             runners.append(r)
 
     finished = []
+    interrupted = False
     for i, runner in enumerate(runners):
         jm = "(self)" if runner.judge_is_target else runner.judge_client.model
         head = f"[run {i + 1}/{len(runners)}] " if len(runners) > 1 else ""
@@ -218,6 +220,7 @@ async def cmd_run(a):
         try:
             await runner.run(cases, a.label or "")
         except (KeyboardInterrupt, asyncio.CancelledError):
+            interrupted = True
             print("\ninterrupted")
             for rest in runners[i + 1:]:
                 store.request_cancel(rest.run_id)
@@ -234,8 +237,13 @@ async def cmd_run(a):
         print_stability(compute(store, gid, ids), brief=True)
         print(f"{C['dim']}details: tealeaf stability {gid}   (add --judge to compare beliefs across runs){C['reset']}")
     if server_task:
-        print(f"\nrun finished; dashboard still serving at {url} (Ctrl-C to quit)")
-        await server_task
+        if interrupted:
+            server_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await server_task
+        else:
+            print(f"\nrun finished; dashboard still serving at {url} (Ctrl-C to quit)")
+            await server_task
 
 
 def _listen(cfg, a) -> tuple[str, int, str]:
@@ -562,7 +570,13 @@ async def cmd_stability(a):
     except ValueError as e:
         sys.exit(str(e))
     if a.judge:
+        if cfg.judge is None:
+            r0 = store.get_run(ids[0]) or {}
+            if r0.get("target_url"):
+                cfg.target = replace(cfg.target, base_url=r0["target_url"], model=r0.get("target_model") or "",
+                                     extra={}, api_key=key_for(r0["target_url"], cfg.target))
         jm = cfg.judge_endpoint()
+        _warn_keys(None, jm)
         print(f"{C['dim']}asking {jm.model or 'the judge'} to compare beliefs across {len(ids)} runs…{C['reset']}")
         await judge_consistency(store, key, ids, jm,
                                 on_case=lambda cid, d: print(f"{CLR}  {cid}: "
@@ -584,9 +598,8 @@ async def cmd_resume(a):
         sys.exit("run not found")
     if run.get("config", {}).get("reannotated_from"):
         sys.exit("this is a re-annotation run; run `tealeaf annotate` on the source run again instead")
-    cfg = restore_config(now, run.get("config") or {})
-    if a.api_key_env:  # after restoring: an explicit key is meant for the run's own server, wherever that is
-        cfg.target.api_key = _key_from_env(a.api_key_env)
+    explicit_key = _key_from_env(a.api_key_env) if a.api_key_env else None
+    cfg = restore_config(now, run.get("config") or {}, target_api_key=explicit_key)
     if a.opik:
         cfg.opik.enabled = True
     results = store.get_results(run["id"])
@@ -625,7 +638,9 @@ async def cmd_chat(a):
     if len(picked) > 1:
         print(f"{C['dim']}chat uses one model; using {picked[0]}{C['reset']}")
     cfg.target.model = picked[0]
-    runner = Runner(cfg, store)
+    opik_make = _opik_factory(cfg)
+    opik = opik_make() if opik_make else None
+    runner = Runner(cfg, store, opik=opik)
     case = Case(suite="manual", name="chat", title="Manual chat", fn=None, kind="probe",
                 description="Interactive conversation from `tealeaf chat`.")
     try:
@@ -634,10 +649,12 @@ async def cmd_chat(a):
         sys.exit(f"cannot reach target: {e}")
     from .runner import Ctx
     ctx = Ctx(runner, case)
-    store.update_result(runner.run_id, case.id, status="running", started_at=time.time())
+    t0 = time.time()
+    store.update_result(runner.run_id, case.id, status="running", started_at=t0)
     conv = ctx.conversation(a.system)
     print(f"chatting with {runner.target.model} (run {runner.run_id}). Empty line or Ctrl-D to finish.")
 
+    data = None
     try:
         while True:
             try:
@@ -657,11 +674,20 @@ async def cmd_chat(a):
             if data:
                 store.update_result(runner.run_id, case.id, judge=data, interest=data.get("interest"))
                 print(f"✦{data.get('interest')} {data.get('summary')}")
-        store.update_result(runner.run_id, case.id, status="observed", finished_at=time.time())
-        store.update_run(runner.run_id, status="finished", finished_at=time.time(), done_cases=1,
+        t1 = time.time()
+        store.update_result(runner.run_id, case.id, status="observed", finished_at=t1)
+        store.update_run(runner.run_id, status="finished", finished_at=t1, done_cases=1,
                          summary=runner.summarize())
         runner.emit("run_finished", {"status": "finished"})
+        if opik:
+            opik.log_case(runner, case, {"status": "observed", "score": None,
+                                         "interest": (data or {}).get("interest"), "judge": data,
+                                         "flags": [], "metrics": {}, "notes": [], "error": None},
+                          store.get_messages(runner.run_id, case.id), t0, t1)
+            opik.flush()
         await runner.target.aclose()
+        if not runner.judge_is_target:
+            await runner.judge_client.aclose()
 
 
 async def cmd_annotate(a):
@@ -714,6 +740,10 @@ def cmd_steer_agent(a):
                       server_args=shlex.split(a.server_args or ""), gen_args=shlex.split(a.gen_args or ""))
     except AgentFailure as e:
         sys.exit(f"steer-agent: {e}")
+    loopback = ("127.0.0.1", "::1", "localhost")
+    if a.server_host in loopback and a.host not in loopback:
+        print(f"{C['yellow']}warning: --server-host is {a.server_host} while the agent listens on {a.host}; "
+              f"remote `tealeaf steer` clients won't reach port {a.server_port}{C['reset']}", file=sys.stderr)
     print(f"steer-agent on {a.host}:{a.port}  (steered llama-server will use port {a.server_port})\n"
           f"models: {agent.models_dir}  vectors: {agent.data_dir / 'vectors'}", flush=True)
     uvicorn.run(create_agent_app(agent, token), host=a.host, port=a.port, log_level="warning")
@@ -777,6 +807,7 @@ async def cmd_steer(a):
         sid = await sweep(cfg, store, agent, concept, scales, cases=cases, gguf=a.gguf, layers=layers,
                           method=a.method, rebuild=a.rebuild, label=a.label or "",
                           listeners=[lambda: Printer(total, a.verbose)], keep_server=a.keep_server,
+                          opik_factory=_opik_factory(cfg),
                           on_status=lambda m: print(f"{C['dim']}{m}{C['reset']}", flush=True))
     except (AgentError, ValueError) as e:
         sys.exit(str(e))
@@ -913,6 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
     ch.add_argument("--system", help="system prompt")
     ch.add_argument("-l", "--label")
     ch.add_argument("--show-reasoning", action="store_true")
+    ch.add_argument("--opik", action="store_true", help="also log trace to Opik")
 
     sa = sub.add_parser("steer-agent", help="run on the llama.cpp machine: builds control vectors and serves a "
                                              "steered llama-server for `tealeaf steer`")
@@ -944,6 +976,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--keep-server", action="store_true", help="leave the steered llama-server running afterwards")
     se.add_argument("-l", "--label")
     se.add_argument("--no-annotate", action="store_true", help="skip judge annotation of probes")
+    se.add_argument("--opik", action="store_true", help="also log traces to Opik")
     se.add_argument("-v", "--verbose", action="store_true", help="print transcripts as they happen")
 
     sg = sub.add_parser("steering", help="show a steering sweep: each case's score at each strength")

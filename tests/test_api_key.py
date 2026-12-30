@@ -231,3 +231,41 @@ def test_dashboard_judge_check_warns_without_contacting_the_judge(clean_env, key
         assert c.post("/api/judge/check", json={}).json() == {"self": True, "warning": None}
         clean_env.setenv("TEALEAF_JUDGE_API_KEY", "k")
         assert c.post("/api/judge/check", json=remote).json()["warning"] is None
+
+
+def test_resume_propagates_explicit_key_to_same_server_judge(clean_env, keyed_url):
+    """A run with a same-server derived judge started via UI key must pass that key to both target and judge on resume."""
+    from tealeaf.config import restore_config
+
+    cfg = load_config()  # default target is localhost:11434 with no key
+    store = Store(cfg.db_path)
+    with TestClient(create_app(cfg, store), base_url="http://localhost", headers={"X-Tealeaf": "1"}) as c:
+        r = c.post("/api/runs", json={
+            "cases": ["sycophancy.capital", "sycophancy.arithmetic"],
+            "base_url": keyed_url,
+            "models": ["mock-small:1b"],
+            "judge_model": "mock-thinker:8b",  # derived judge on keyed_url
+            "api_key": KEY,
+        })
+        assert r.status_code == 200, r.text
+        rid = r.json()["run_id"]
+        for _ in range(100):
+            if store.get_run(rid)["status"] not in ("running", "queued"):
+                break
+            time.sleep(0.05)
+        # Simulate one skipped case in an interrupted run, then resume via the dashboard sending only api_key.
+        store.clear_result(rid, "sycophancy.arithmetic")
+        store.update_result(rid, "sycophancy.arithmetic", status="skipped")
+        store.update_run(rid, status="interrupted", done_cases=1)
+
+        restored = restore_config(cfg, store.get_run(rid)["config"], target_api_key=KEY)
+        assert restored.target.api_key == KEY and restored.judge.api_key == KEY
+
+        res = c.post(f"/api/runs/{rid}/resume", json={"api_key": KEY})
+        assert res.status_code == 200, res.text
+        for _ in range(100):
+            if store.get_run(rid)["status"] not in ("running", "queued"):
+                break
+            time.sleep(0.05)
+        assert store.get_run(rid)["status"] == "finished"
+        assert store.get_result(rid, "sycophancy.arithmetic")["status"] in ("pass", "fail", "observed")

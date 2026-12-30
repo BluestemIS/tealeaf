@@ -72,3 +72,19 @@ def test_repeat_group_and_stability(setup):
     rep = compute(store, gid, ids)  # judged result is cached and merged
     probe = next(c for c in rep["cases"] if c["case_id"] == "beliefs.identity")
     assert rep["judge_model"] and 0.3 <= probe["stability"] <= 1 and probe["judge"]["unstable"]
+
+
+def test_stability_judge_does_not_cache_errors(setup):
+    from tealeaf.client import ClientError
+    from tealeaf.config import Endpoint
+
+    cfg, store = setup
+    cases = select_cases(patterns=["beliefs.identity"])
+    gid = new_group_id()
+    ids = [_run(cfg, store, cases, {"group": {"id": gid, "index": i + 1, "of": 2}}) for i in range(2)]
+
+    # Unreachable judge with an explicit model (so resolve_model succeeds and chat() fails) must raise, not cache error.
+    bad_judge = Endpoint(base_url="http://127.0.0.1:9/v1", model="dead-judge", timeout=1.0)
+    with pytest.raises(ClientError):
+        asyncio.run(judge_consistency(store, gid, ids, bad_judge))
+    assert store.get_report("stability", gid) is None

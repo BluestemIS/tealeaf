@@ -11,7 +11,9 @@ class OpikSink:
     def __init__(self, settings: OpikSettings):
         import opik  # optional dependency: pip install 'tealeaf[opik]'
 
-        kw = {"project_name": settings.project, "host": settings.url, "workspace": settings.workspace}
+        kw = {"project_name": settings.project, "workspace": settings.workspace}
+        if settings.url:
+            kw["host"] = settings.url
         if settings.api_key:
             kw["api_key"] = settings.api_key
         self.client = opik.Opik(**kw)

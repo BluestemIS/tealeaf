@@ -459,7 +459,7 @@ async function renderStability(m) {
   $("#sgo").onclick = async () => { S.stab = {ref: ref()}; $("#serr").textContent = ""; try { show(await api(`/api/stability?refs=${encodeURIComponent(S.stab.ref)}`)); } catch (e) { $("#serr").textContent = e.message; } };
   $("#sj").onclick = async () => {
     S.stab = {ref: ref()}; $("#sj").disabled = true; $("#serr").textContent = ""; $("#sres").innerHTML = `<div class="card empty">The judge is comparing runs, one call per probe case…</div>`;
-    try { show(await api("/api/stability/judge", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({refs: S.stab.ref.split(",")})})); }
+    try { show(await api("/api/stability/judge", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({refs: S.stab.ref.split(","), api_key: S.apiKey || null})})); }
     catch (e) { $("#serr").textContent = e.message; $("#sres").innerHTML = ""; } finally { $("#sj").disabled = false; }
   };
   if (S.stab.ref) $("#sgo").onclick();

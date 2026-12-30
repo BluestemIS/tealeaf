@@ -87,6 +87,11 @@ def split_half(text: str) -> tuple[str, str]:
     right after a word, so the whitespace starts the second half: tokenizers fold a leading space into the next
     word's token, and a prompt ending in a space would push the model off its memorized path."""
     ends = [m.end() for m in re.finditer(r"\S+", text)]
+    if len(ends) < 2:
+        ends = [m.end() for m in re.finditer(r"\w+", text)]
+    if len(ends) < 2:
+        mid = len(text) // 2
+        return text[:mid], text[mid:]
     cut = ends[len(ends) // 2 - 1]
     return text[:cut], text[cut:]
 

@@ -9,6 +9,46 @@ import time
 import uuid
 from pathlib import Path
 
+from . import logprobs as lpmod
+
+
+def summarize_results(results: list[dict]) -> dict:
+    """Aggregate suite counts, average scores, decode speed, calibration, and top-interest highlights."""
+    by_suite: dict[str, dict] = {}
+    tok = gen = 0.0
+    for r in results:
+        s = by_suite.setdefault(r["suite"], {"kind": r["kind"], "n": 0, "pass": 0, "fail": 0, "error": 0,
+                                             "observed": 0, "skipped": 0, "scores": []})
+        s["n"] += 1
+        if r["status"] in s:
+            s[r["status"]] += 1
+        if r["score"] is not None:
+            s["scores"].append(r["score"])
+        m = r.get("metrics") or {}
+        if isinstance(m, dict) and m.get("tokens_per_sec") and m.get("completion_tokens"):
+            tok += m["completion_tokens"]
+            gen += m["completion_tokens"] / m["tokens_per_sec"]
+    all_scores = []
+    for s in by_suite.values():
+        sc = s.pop("scores")
+        all_scores += sc
+        s["avg_score"] = round(sum(sc) / len(sc), 4) if sc else None
+    top = sorted((r for r in results if r["interest"] is not None), key=lambda r: -r["interest"])[:8]
+    pairs = [(m["confidence"], m["correct"]) for r in results for m in [r.get("metrics") or {}]
+             if isinstance(m, dict) and isinstance(m.get("confidence"), (int, float)) and "correct" in m]
+    return {
+        "calibration": lpmod.calibration(pairs),
+        "suites": by_suite,
+        "avg_score": round(sum(all_scores) / len(all_scores), 4) if all_scores else None,
+        "counts": {k: sum(1 for r in results if r["status"] == k)
+                   for k in ("pass", "fail", "error", "observed", "skipped")},
+        "tokens_per_sec": round(tok / gen, 2) if gen else None,
+        "top_interest": [{"case_id": r["case_id"], "interest": r["interest"],
+                          "summary": (r.get("judge") or {}).get("summary") if isinstance(r.get("judge"), dict)
+                          else None} for r in top],
+    }
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
@@ -144,6 +184,10 @@ class Store:
         with self._lock:
             return [_row(r) for r in self._db.execute(sql, args).fetchall()]
 
+    def close(self):
+        with self._lock:
+            self._db.close()
+
     # ---- runs -------------------------------------------------------------
     def create_run(self, *, label, target_model, target_url, judge_model, judge_is_target, total_cases, config,
                    status: str = "running") -> str:
@@ -189,12 +233,13 @@ class Store:
         return bool(rows) and rows[0]["status"] == "cancelling"
 
     def mark_stale_runs(self):
-        """Runs whose owning process died are marked interrupted."""
+        """Runs whose owning process died are marked interrupted, with a summary of finished cases."""
         for r in self._q("SELECT id,pid FROM runs WHERE status IN ('queued','running','cancelling')"):
             if not _pid_alive(r["pid"]):
-                self.update_run(r["id"], status="interrupted", finished_at=time.time())
                 self._exec("UPDATE results SET status='skipped' WHERE run_id=? AND status IN ('pending','running')",
                            (r["id"],))
+                summary = summarize_results(self.get_results(r["id"]))
+                self.update_run(r["id"], status="interrupted", finished_at=time.time(), summary=summary)
 
     # ---- models -----------------------------------------------------------
     def save_models(self, base_url: str, models: list[dict]):
@@ -218,7 +263,7 @@ class Store:
             k = (r["target_url"], r["target_model"])
             h = out.setdefault(k, {"runs": 0, "latest": None})
             h["runs"] += 1
-            if h["latest"] is None and r["status"] in ("finished", "cancelled"):
+            if h["latest"] is None and r["status"] in ("finished", "cancelled", "interrupted"):
                 s = r.get("summary") or {}
                 h["latest"] = {"id": r["id"], "label": r["label"], "started_at": r["started_at"],
                                "avg_score": s.get("avg_score") if isinstance(s, dict) else None,

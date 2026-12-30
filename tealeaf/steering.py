@@ -147,7 +147,8 @@ def parse_scales(raw) -> list[float]:
 
 async def sweep(cfg: Config, store: Store, agent: AgentClient, concept: Concept, scales: list[float], *,
                 cases=None, gguf: str | None = None, layers: list[int] | None = None, method: str = "mean",
-                rebuild: bool = False, label: str = "", listeners=None, on_status=None, keep_server: bool = False) -> str:
+                rebuild: bool = False, label: str = "", listeners=None, on_status=None, keep_server: bool = False,
+                opik_factory=None) -> str:
     """Build the concept's vector if needed, then run its cases once per scale. Returns the sweep id."""
     say = on_status or (lambda msg: None)
     cases = cases or select_cases(patterns=list(concept.cases))
@@ -185,7 +186,8 @@ async def sweep(cfg: Config, store: Store, agent: AgentClient, concept: Concept,
             srv = await agent.serve(model, concept.name if scale else None, scale, layers)
             target = replace(cfg.target, base_url=srv["base_url"], model="", api_key="", extra=dict(cfg.target.extra))
             rc = replace(cfg, target=target, judge=judge)
-            runner = Runner(rc, store, listeners=[f() for f in listeners or []])
+            runner = Runner(rc, store, opik=opik_factory() if opik_factory else None,
+                            listeners=[f() for f in listeners or []])
             meta = {"steering": {"sweep": sid, "concept": concept.name, "scale": scale, "pole": pole,
                                  "gguf": model, "layers": layers, "method": method}}
             await runner.prepare(cases, label or f"steer {concept.name} {scale:+g}", meta=meta)

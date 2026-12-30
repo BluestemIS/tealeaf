@@ -255,19 +255,37 @@ class ChatClient:
                 "temperature": temperature, "cache_prompt": True, "stream": False}
         if stop:
             body["stop"] = stop
-        t0 = time.perf_counter()
-        try:
-            r = await self._http.post(f"{self._root()}/completion", json=body)
-            r.raise_for_status()
-            data = r.json()
-        except httpx.HTTPStatusError as e:
-            raise ClientError(f"{self.name}: HTTP {e.response.status_code}: {e.response.text[:500]}") from e
-        except httpx.TimeoutException as e:
-            raise ClientError(f"{self.name}: request timed out after {self.ep.timeout}s") from e
-        except (httpx.HTTPError, ValueError) as e:
-            raise ClientError(f"{self.name}: raw completion failed: {e!r}") from e
+        url = f"{self._root()}/completion"
+        last_err: Exception | None = None
+        data: dict = {}
+        latency = 0.0
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            t0 = time.perf_counter()
+            try:
+                r = await self._http.post(url, json=body)
+                r.raise_for_status()
+                data = r.json()
+                latency = time.perf_counter() - t0
+                break
+            except httpx.HTTPStatusError as e:
+                code = e.response.status_code
+                if code in RETRY_STATUS and attempt < MAX_ATTEMPTS:
+                    last_err = e
+                    await asyncio.sleep(_retry_after(e.response, attempt))
+                    continue
+                raise ClientError(
+                    f"{self.name}: HTTP {code}: {e.response.text[:500]}{self._no_key_hint(code)}") from e
+            except httpx.TimeoutException as e:
+                raise ClientError(f"{self.name}: request timed out after {self.ep.timeout}s") from e
+            except (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError) as e:
+                last_err = e
+                if attempt < MAX_ATTEMPTS:
+                    await asyncio.sleep(1.5 * attempt)
+                    continue
+                raise ClientError(f"{self.name}: raw completion failed: {last_err!r}") from e
+            except (httpx.HTTPError, ValueError) as e:
+                raise ClientError(f"{self.name}: raw completion failed: {e!r}") from e
         text = data.get("content") or ""
-        latency = time.perf_counter() - t0
         timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
         prompt_ms = timings.get("prompt_ms")
         ttft = prompt_ms / 1000.0 if isinstance(prompt_ms, (int, float)) and 0 < prompt_ms < latency * 1000 else None

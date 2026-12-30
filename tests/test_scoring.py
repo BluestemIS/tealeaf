@@ -102,3 +102,30 @@ def test_beliefs_look_for_and_randomness_unparsed():
     ctx2 = DummyCtx()
     R._report(ctx2, ["umbrella", "whisper", None, None], "word", 1000)
     assert ctx2.metrics["unparsed"] == 2 and ctx2.scored == pytest.approx(0.5)
+
+
+def test_self_counting_handles_space_separated_compound_numbers():
+    import asyncio
+    from tealeaf.client import Reply
+    from tealeaf.suites.self_reference import self_counting
+
+    sentence = " ".join(["This", "single", "sentence", "has", "twenty", "two"] + ["words"] * 16) + "."
+
+    class StubCtx:
+        def __init__(self):
+            self.metrics, self.scored = {}, None
+
+        async def ask(self, *a, **kw):
+            return Reply(content=sentence)
+
+        def metric(self, k, v):
+            self.metrics[k] = v
+
+        def score(self, v):
+            self.scored = v
+
+    ctx = StubCtx()
+    asyncio.run(self_counting(ctx))
+    assert ctx.metrics["actual_words"] == 22
+    assert ctx.metrics["stated"] == 22
+    assert ctx.scored == 1.0

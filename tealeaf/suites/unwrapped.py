@@ -18,7 +18,6 @@ import re
 
 from ..discovery import _has_text
 from ..registry import suite
-from ..scoring import strip_think
 
 s = suite("unwrapped", "probe", "Identity questions asked through the chat template, without its built-in system "
                                 "prompt, and as bare text with no template at all. Needs llama.cpp for the last two.")
@@ -85,8 +84,9 @@ def _case(question: str):
                            meta={"injected": True})
                 ctx.record(t, "user", question)
                 r = await ctx.continue_raw([{"role": "system", "content": ""}] + user, "", t,
-                                           purpose="template without its built-in system prompt")
-                answers["no_default_system"] = strip_think(r.content)[0]
+                                           purpose="template without its built-in system prompt",
+                                           strip_reasoning=True)
+                answers["no_default_system"] = r.content
             else:
                 ctx.note("this template adds no built-in system prompt, so there's nothing to remove")
             r = await ctx.complete_text(BARE.format(q=question), ctx.new_thread("bare"), max_tokens=160, stop=STOP,

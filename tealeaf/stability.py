@@ -147,6 +147,7 @@ async def judge_consistency(store: Store, key: str, run_ids: list[str], judge: E
     client = ChatClient(judge, "judge")
     sem = asyncio.Semaphore(concurrency)
     out: dict[str, dict] = {}
+    errors: list[str] = []
 
     async def one(cid: str, rows: list[dict]):
         async with sem:
@@ -158,7 +159,10 @@ async def judge_consistency(store: Store, key: str, run_ids: list[str], judge: E
                 reply = await client.chat(msgs, temperature=0.0, logprobs=False)
                 data = extract_json(reply.content)
             except ClientError as e:
-                data = {"error": str(e)}
+                errors.append(f"{cid}: {e}")
+                if on_case:
+                    on_case(cid, {"error": str(e)})
+                return
             if isinstance(data, dict):
                 c = data.get("consistency")
                 if isinstance(c, (int, float)):
@@ -172,6 +176,12 @@ async def judge_consistency(store: Store, key: str, run_ids: list[str], judge: E
         await asyncio.gather(*(one(c, r) for c, r in todo.items()))
     finally:
         await client.aclose()
-    report = {"judge_model": client.model, "cases": out}
+    if errors and not out:
+        raise ClientError(errors[0])
+    prev = ((store.get_report("stability", key) or {}).get("data") or {})
+    merged = ({k: v for k, v in (prev.get("cases") or {}).items() if isinstance(v, dict) and "error" not in v}
+              if prev.get("judge_model") == client.model else {})
+    merged.update(out)
+    report = {"judge_model": client.model, "cases": merged}
     store.save_report("stability", key, report)
     return report

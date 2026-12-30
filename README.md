@@ -367,7 +367,8 @@ feedback scores. Requires `uv pip install -e '.[opik]'`. Failures to log never s
 
 ## Safety note
 
-The coding suite executes model-written Python. On macOS it runs under `sandbox-exec`, with no network access and
-writes only inside its own temp folder. Everywhere it has CPU, memory and file-size limits, can't start other
-processes, and is killed with everything it started after 10 s. On other systems there is no filesystem or
-network isolation. Disable it with `--no-code` or `allow_code_execution = false`.
+The coding suite executes model-written Python. On macOS (`sandbox-exec`) and on Linux when `bwrap` (bubblewrap) is
+installed with user namespaces enabled, it runs with no network access and writes allowed only inside its own temp
+folder. Everywhere it has CPU, memory and file-size limits, can't start other processes, and is killed with
+everything it started after 10 s. On systems without an OS sandbox there is no filesystem or network isolation.
+Disable it with `--no-code` or `allow_code_execution = false`.

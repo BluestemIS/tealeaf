@@ -14,7 +14,7 @@ from tealeaf.config import Endpoint, derive_judge, load_config
 from tealeaf.registry import Case, select_cases
 from tealeaf.runner import Runner
 from tealeaf.storage import Store
-from tealeaf.suites.coding import run_tests
+from tealeaf.suites.coding import _linux_bwrap, run_tests
 from tealeaf.web.app import create_app
 
 from conftest import serve_mock
@@ -209,6 +209,19 @@ def test_rate_limits_and_server_errors_are_retried():
     assert len(seen) == 3
 
 
+def test_complete_raw_retries_server_errors():
+    seen = []
+
+    def flaky(req):
+        seen.append(1)
+        if len(seen) == 1:
+            return httpx.Response(503, headers={"Retry-After": "0"}, text="loading")
+        return httpx.Response(200, json={"content": "world", "tokens_predicted": 1})
+
+    assert asyncio.run(_client_with(flaky).complete_raw("hello ")).content == "world"
+    assert len(seen) == 2
+
+
 # --------------------------------------------------------------------------- code sandbox
 def test_model_code_cannot_start_processes():
     out = asyncio.run(run_tests("import subprocess\nsubprocess.run(['true'])\ndef f(): return 1", ["f() == 1"]))
@@ -219,7 +232,8 @@ def test_model_code_timeout_kills_it():
     assert asyncio.run(run_tests("while True: pass", ["True"], timeout=1)) == {"error": "timeout"}
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="filesystem/network isolation uses macOS sandbox-exec")
+@pytest.mark.skipif(sys.platform != "darwin" and not _linux_bwrap(),
+                    reason="filesystem/network isolation uses macOS sandbox-exec or Linux bubblewrap")
 def test_model_code_cannot_write_outside_its_folder_or_use_network(tmp_path):
     target = tmp_path / "escaped.txt"
     out = asyncio.run(run_tests(f"open({str(target)!r}, 'w').write('x')\ndef f(): return 1", ["f() == 1"]))

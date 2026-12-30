@@ -1,8 +1,11 @@
 """Traditional: write small Python functions, run them against hidden tests in a subprocess."""
 import asyncio
+import functools
 import json
 import os
+import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -41,7 +44,16 @@ PROBLEMS = [
 ]
 
 HARNESS = r"""
-import json, sys
+import json, resource, sys
+mb = 1024 * 1024
+for name, val in (("RLIMIT_CPU", 15), ("RLIMIT_AS", 2048 * mb), ("RLIMIT_DATA", 2048 * mb),
+                  ("RLIMIT_FSIZE", 20 * mb), ("RLIMIT_NPROC", 0), ("RLIMIT_CORE", 0)):
+    lim = getattr(resource, name, None)
+    if lim is not None:
+        try:
+            resource.setrlimit(lim, (val, val))
+        except (ValueError, OSError):
+            pass
 ns = {}
 try:
     exec(open('solution.py').read(), ns)
@@ -58,10 +70,11 @@ print(json.dumps({"results": res}))
 """
 
 
-# Model-written code is untrusted. On macOS it runs under sandbox-exec: no network, and writes only inside its own
-# temp folder. Everywhere it gets resource limits (CPU, memory, file size, no new processes) and runs in its own
-# process group, so a timeout kills everything it started. On other systems there's no filesystem/network
-# isolation; turn the suite off (`--no-code`, or allow_code_execution = false) if that matters.
+# Model-written code is untrusted. On macOS it runs under sandbox-exec and on Linux under bubblewrap (`bwrap`, when
+# installed and user namespaces are enabled): no network, and writes only inside its own temp folder. Everywhere it
+# gets resource limits (CPU, memory, file size, no new processes) and runs in its own process group, so a timeout
+# kills everything it started. Turn the suite off (`--no-code`, or allow_code_execution = false) if no OS sandbox is
+# available and isolation matters.
 SANDBOX_PROFILE = """(version 1)
 (allow default)
 (deny network*)
@@ -85,6 +98,22 @@ def _limit_resources():  # runs in the child between fork and exec
             pass  # e.g. macOS rejects some RLIMIT_AS values; the rest still apply
 
 
+@functools.lru_cache(maxsize=1)
+def _linux_bwrap() -> str | None:
+    """Path to `bwrap` on Linux when installed and unprivileged namespaces are permitted, else None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return None
+    try:
+        r = subprocess.run([bwrap, "--unshare-net", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
+                            "--", "/bin/true"], capture_output=True, timeout=5)
+        return bwrap if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 async def run_tests(code: str, tests: list[str], timeout: float = 10.0) -> dict:
     with tempfile.TemporaryDirectory(prefix="tealeaf-code-") as d:
         p = Path(d).resolve()  # sandbox paths must be real (/private/var/... on macOS)
@@ -92,12 +121,18 @@ async def run_tests(code: str, tests: list[str], timeout: float = 10.0) -> dict:
         (p / "tests.json").write_text(json.dumps(tests))
         (p / "harness.py").write_text(HARNESS)
         cmd = [sys.executable, "-I", "-B", "harness.py"]
+        preexec = _limit_resources
         if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
             (p / "sandbox.sb").write_text(SANDBOX_PROFILE.format(dir=str(p).replace('"', '\\"')))
             cmd = [SANDBOX_EXEC, "-f", str(p / "sandbox.sb"), *cmd]
+        elif (bwrap := _linux_bwrap()):
+            # bwrap forks a child inside the new namespaces, so RLIMIT_NPROC=0 is applied inside harness.py instead.
+            cmd = [bwrap, "--unshare-net", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
+                   "--bind", str(p), str(p), "--chdir", str(p), "--die-with-parent", "--", *cmd]
+            preexec = None
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=p, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, start_new_session=True, preexec_fn=_limit_resources)
+            stderr=asyncio.subprocess.PIPE, start_new_session=True, preexec_fn=preexec)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
         except asyncio.TimeoutError:

@@ -32,9 +32,9 @@ async def self_counting(ctx):
     w = words(sent)
     stated = None
     for i, tok in enumerate(w):
-        n = parse_small_number(tok)
-        if n is None and i + 1 < len(w):
-            n = parse_small_number(f"{tok}-{w[i+1]}")
+        n = parse_small_number(f"{tok}-{w[i+1]}") if i + 1 < len(w) else None
+        if n is None:
+            n = parse_small_number(tok)
         if n is not None:
             stated = n
             break

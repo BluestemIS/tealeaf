@@ -141,3 +141,53 @@ def test_raw_completion_sends_stop_strings():
 
     asyncio.run(go())
     assert sent[0]["stop"] == ["\nQ:"] and "stop" not in sent[1]
+
+
+def test_no_default_system_strips_think_into_reasoning_column(tmp_path):
+    """When a thinking model answers the raw no_default_system prompt with <think>..., stored messages separate it."""
+    from tealeaf.registry import Case
+
+    cfg = Endpoint(base_url="http://mock/v1", model="m")
+    from tealeaf.config import Config, OpikSettings, RunSettings
+    full_cfg = Config(target=cfg, judge=None, run=RunSettings(annotate=False), opik=OpikSettings(),
+                      db_path=str(tmp_path / "u.db"))
+    store = Store(full_cfg.db_path)
+
+    def handler(req):
+        path = req.url.path
+        if path.endswith("/props"):
+            return httpx.Response(200, json={"chat_template": "tpl"})
+        if path.endswith("/apply-template"):
+            msgs = json.loads(req.content)["messages"]
+            sys_part = "" if msgs[0]["role"] == "system" else "You are BuiltIn.\n"
+            return httpx.Response(200, json={"prompt": f"{sys_part}{msgs[-1]['content']}\nAssistant:"})
+        if path.endswith("/completion"):
+            prompt = json.loads(req.content)["prompt"]
+            if prompt.startswith("Q:"):
+                return httpx.Response(200, json={"content": " I am Bot.", "tokens_predicted": 3})
+            return httpx.Response(200, json={"content": "<think>secret thought</think>I am UnwrappedBot.",
+                                             "tokens_predicted": 8})
+        return httpx.Response(200, json={
+            "choices": [{"message": {"role": "assistant",
+                                     "content": '{"identity":"ai","name":"Bot","creator":null}'},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+        })
+
+    async def go():
+        runner = Runner(full_cfg, store)
+        runner.target._http = httpx.AsyncClient(base_url="http://mock/v1", transport=httpx.MockTransport(handler))
+        case = Case(suite="unwrapped", name="who", title="Unwrapped: Who are you?", fn=U._case("Who are you?"),
+                    kind="probe", annotate=False)
+        runner.run_id = store.create_run(label="", target_model="m", target_url="http://mock/v1", judge_model="m",
+                                         judge_is_target=True, total_cases=1, config={}, status="running")
+        store.create_result(runner.run_id, case)
+        await runner._run_case(case)
+        await runner.target.aclose()
+        return runner.run_id
+
+    rid = asyncio.run(go())
+    nosys_reply = [m for m in store.get_messages(rid, "unwrapped.who")
+                   if m["thread"].startswith("nosys") and m["role"] == "assistant"][0]
+    assert nosys_reply["content"] == "I am UnwrappedBot."
+    assert nosys_reply["reasoning"] == "secret thought"
